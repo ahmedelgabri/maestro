@@ -87,16 +87,10 @@ fn identity(status: &Status) -> Result<String> {
         status.state != "disconnected" && status.model.is_some(),
         "Unverified task participant"
     );
-    Ok(serde_json::to_string(&(
-        &status.agent,
-        &status.worker,
-        &status.id,
-        status.pid,
-        &status.cwd,
-        &status.profile,
-        &status.model,
-        &status.permissions,
-    ))?)
+    Ok(serde_json::to_string(&Status {
+        state: String::new(),
+        ..status.clone()
+    })?)
 }
 
 impl Attempt {
@@ -121,15 +115,15 @@ impl Attempt {
                 attempt TEXT PRIMARY KEY, task TEXT NOT NULL,
                 parent_worker TEXT NOT NULL, parent TEXT NOT NULL,
                 child_worker TEXT NOT NULL UNIQUE, child TEXT,
-                phase TEXT NOT NULL, result TEXT,
+                editing INTEGER NOT NULL, phase TEXT NOT NULL, outcome TEXT, result TEXT,
                 UNIQUE (parent_worker, task)
             )",
         )?;
         let id = Uuid::new_v4().to_string();
         let worker = Uuid::new_v4().to_string();
         let inserted = db.execute(
-            "INSERT INTO attempts(attempt, task, parent_worker, parent, child_worker, phase)
-             SELECT ?1, ?2, ?3, ?4, ?5, 'reserved'
+            "INSERT INTO attempts(attempt, task, parent_worker, parent, child_worker, editing, phase)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, 'reserved'
              WHERE NOT EXISTS (SELECT 1 FROM attempts WHERE child_worker = ?3)
              ON CONFLICT(parent_worker, task) DO NOTHING",
             params![
@@ -137,7 +131,8 @@ impl Attempt {
                 request.to_string(),
                 parent.worker,
                 identity(parent)?,
-                worker
+                worker,
+                access == Access::Edit
             ],
         )?;
         ensure!(inserted == 1, "Duplicate or nested task");
@@ -239,9 +234,14 @@ impl Attempt {
             Outcome::Failed => result["outcome"] = json!("failed"),
         }
         let updated = db.execute(
-            "UPDATE attempts SET result = ?1, phase = 'pending'
+            "UPDATE attempts SET result = ?1, phase = 'pending', outcome = ?4
              WHERE attempt = ?2 AND child = ?3 AND phase = 'running'",
-            params![result.to_string(), self.id, identity(child)?],
+            params![
+                result.to_string(),
+                self.id,
+                identity(child)?,
+                result["outcome"].as_str()
+            ],
         )?;
         ensure!(updated == 1, "Stale child result");
         Ok(())
@@ -315,6 +315,72 @@ mod tests {
             cwd: cwd.to_str().unwrap().into(),
             profile: [None, None, None],
         }
+    }
+
+    #[test]
+    fn inline_workers_follow_the_bound_chat_and_not_an_idle_or_reused_process() -> Result<()> {
+        use crate::Session;
+        use crate::managed::workers::{Activity, for_chat};
+
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("tasks.sqlite3");
+        let db = Connection::open(&path)?;
+        let mut parent = worker(Agent::Pi, root.path());
+        parent.profile = crate::managed::profile(Agent::Pi);
+        let session = |s: &Status, agent| Session {
+            location: format!("worker:{}", s.worker),
+            managed_pid: Some(s.pid),
+            model: s.model.clone(),
+            permissions: s.permissions.clone(),
+            agent,
+            group: String::new(),
+            cwd: s.cwd.clone(),
+            state: s.state.clone(),
+            host_id: Some("local".into()),
+            conversation_id: Some(s.id.clone()),
+        };
+        let mut chat = session(&parent, Agent::Pi);
+        assert!(for_chat(&db, &chat, &[])?.is_empty());
+        let request = Uuid::new_v4();
+        let attempt = Attempt::begin(
+            &db,
+            &parent,
+            request,
+            Agent::Codex,
+            parent.model.as_ref().unwrap(),
+            Access::Edit,
+            &[],
+        )?;
+        let mut child = worker(Agent::Codex, attempt.workspace.path());
+        child.profile = crate::managed::profile(Agent::Codex);
+        child.worker = attempt.worker.clone();
+        let mut live = [session(&child, Agent::Codex)];
+        assert!(for_chat(&db, &chat, &live)?.is_empty());
+        attempt.bind(&db, &child)?;
+        let mut wrong = chat.clone();
+        wrong.conversation_id = Some(Uuid::new_v4().to_string());
+        assert!(for_chat(&db, &wrong, &live)?.is_empty());
+        chat.model = None;
+        assert_eq!(for_chat(&db, &chat, &live)?[0].activity, Activity::Waiting);
+        live[0].state = "blocked".into();
+        assert_eq!(for_chat(&db, &chat, &live)?[0].activity, Activity::Blocked);
+        live[0].managed_pid = Some(child.pid + 1);
+        assert_eq!(
+            for_chat(&db, &chat, &live)?[0].activity,
+            Activity::Disconnected
+        );
+        attempt.finish(&db, &child, Outcome::Completed("not for the worker strip"))?;
+        drop(db);
+        let db = Connection::open(&path)?;
+        assert_eq!(for_chat(&db, &chat, &[])?[0].activity, Activity::Pending);
+        collect(&db, &parent, request)?;
+        assert_eq!(
+            for_chat(&db, &chat, &[])?[0].activity,
+            Activity::Unconfirmed
+        );
+        acknowledge(&db, &parent, &attempt.id)?;
+        assert_eq!(for_chat(&db, &chat, &[])?[0].activity, Activity::Complete);
+        Ok(())
     }
 
     #[test]

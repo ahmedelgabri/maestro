@@ -6,6 +6,7 @@ mod draft;
 mod home;
 mod markdown;
 mod view;
+mod workers;
 
 use std::{
     io, thread,
@@ -304,6 +305,7 @@ fn suspend(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
 struct Refresh {
     snapshot: Snapshot,
     history: Result<Option<history::Update>>,
+    workers: Result<Vec<managed::workers::Worker>>,
 }
 
 fn refresh(host: Option<String>, chat: Option<&Chat>) -> thread::JoinHandle<Result<Refresh>> {
@@ -316,10 +318,12 @@ fn refresh(host: Option<String>, chat: Option<&Chat>) -> thread::JoinHandle<Resu
     });
     thread::spawn(move || {
         let snapshot = crate::discover(host.as_deref())?;
+        let mut workers = Ok(Vec::new());
         let history = if let Some((s, revision, from)) = target
             && s.locate(&snapshot.sessions).is_some()
             && let Some(id) = &s.conversation_id
         {
+            workers = managed::workers::load(&s, &snapshot.sessions);
             if s.agent == crate::Agent::Antigravity {
                 managed::transcript(&s, from).map(|records| {
                     (!records.is_empty()).then_some(history::Update::Append { from, records })
@@ -331,7 +335,11 @@ fn refresh(host: Option<String>, chat: Option<&Chat>) -> thread::JoinHandle<Resu
         } else {
             Ok(None)
         };
-        Ok(Refresh { snapshot, history })
+        Ok(Refresh {
+            snapshot,
+            history,
+            workers,
+        })
     })
 }
 
@@ -360,7 +368,11 @@ fn open(host: Option<String>, target: Session, model: Option<Model>) -> Result<(
         model.is_none() || snapshot.sessions[i].permissions == target.permissions,
         "Permissions changed during launch. No prompt sent. Check /agents."
     );
-    let chat = Chat::open(snapshot.sessions[i].clone(), host.as_deref())?;
+    let chat = Chat::open(
+        snapshot.sessions[i].clone(),
+        host.as_deref(),
+        &snapshot.sessions,
+    )?;
     Ok((snapshot, chat))
 }
 
@@ -418,7 +430,7 @@ fn browse(
                         && c.target.same_target(&target)
                     {
                         if c.has_draft() {
-                            c.refresh(&snapshot.sessions, Ok(None))?;
+                            c.refresh(&snapshot.sessions, Ok(None), Ok(Vec::new()))?;
                             notice.push_str(" Unsent draft still open.");
                         } else {
                             chat = None;
@@ -519,6 +531,7 @@ fn browse(
                     Ok(Refresh {
                         snapshot: fresh,
                         history,
+                        workers,
                     }) => {
                         let selected = if sidebar || chat.is_none() {
                             browser.selected(&snapshot.sessions)
@@ -528,7 +541,7 @@ fn browse(
                         let index = selected.and_then(|s| s.locate(&fresh.sessions));
                         browser.reload(&fresh.sessions, index)?;
                         if let Some(c) = &mut chat
-                            && let Err(e) = c.refresh(&fresh.sessions, history)
+                            && let Err(e) = c.refresh(&fresh.sessions, history, workers)
                         {
                             notice = format!(" {}", plain(&e.to_string()));
                         }

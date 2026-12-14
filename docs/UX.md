@@ -78,7 +78,7 @@ Before the first send, `/agent` changes the draft's agent. Afterwards, offer a n
 
 The parent chooses how to act using Maestro tools. The user does not need to learn a spawning command. If the requested agent or access limit is unavailable, state that explicitly instead of substituting a worker. For a requested action that needs consent, show the task, agent, model, target and access before it runs.
 
-The worker strip appears only when relevant. It never takes keyboard focus. A completed worker can still have a result waiting for the parent. Show `Result pending` until the parent can receive it. The parent's reply, not the status strip, is the outcome.
+The worker strip appears only for bound children. It never takes keyboard focus. Press **Esc** to leave the composer, then **w** to collapse or expand the strip. Narrow terminals show one line. The current implementation shows the agent, review or edit, short worker ID and state. Only the test harness can create these tasks. A completed worker can still have a result waiting for the parent. Show `Result pending` until the parent can receive it. The parent's reply, not the status strip, is the outcome.
 
 ## 4. Inspect and return
 
@@ -121,6 +121,7 @@ Use `/permissions` or **Ctrl+P** in a draft or idle chat with Claude Code, Codex
 ## Agreed delegation behavior (not implemented)
 
 - Ask the parent in ordinary language or use `/spawn` to choose an agent, model, effort and task. Both paths show the child in the same conversation and return its result to the parent.
+- **Automatic** is the default for delegation. The parent can start a child within the allowed scope without a separate Maestro confirmation. **Ask first** prompts before each parent-requested launch and defaults to Decline. Submitting `/spawn` counts as consent for that task in either mode.
 - Children inherit the parent's native permission mode where supported. A child can edit when the task and both agents' permissions allow it. Do not ask for a second approval just because a child can edit. Keep native trust and permission prompts, including stricter rules on the child.
 - Editing children work on private copies of authorized files. They return proposed changes to the parent, not commits to the user's repository. If the parent's file changed in the meantime, flag the conflict. The parent integrates changes with its own tools and permission checks.
 - The private copy prevents normal edits from colliding. It does not confine a child to that directory. Use native permissions without adding a separate OS sandbox. Explain unavailable modes and refuse incompatible tasks. Never grant bypass to a child or substitute a different agent.

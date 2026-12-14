@@ -70,7 +70,7 @@ Keep a draft independent of a running agent. Once attached, bind the chat to the
 ### Delegation and result delivery
 
 1. **Request.** Give the verified parent a scoped way to discover available workers, delegate, inspect, collect results and cancel. Derive the parent from the authenticated channel, not a caller-supplied ID. The agent chooses the task. Do not pass credentials or the full parent transcript to a child.
-2. **Authorize.** Apply the same checks to parent tool calls and manual `/spawn` requests. Validate host, project, agent, model, task access and user consent. Inherit the parent's verified native permission mode where supported, not the child's saved Maestro preference for independent chats. Keep each agent's own authentication, configuration and restrictions. Never transfer bypass, one-time approvals or workspace trust. Start with one level of delegation. Give each child a private working copy so normal edits cannot collide with parent edits.
+2. **Authorize.** Apply the same checks to parent tool calls and manual `/spawn` requests. Validate host, project, agent, model and task access. **Automatic** is the default: a verified parent request within the authorized scope needs no additional Maestro launch confirmation. **Ask first** requires one-time consent for that specific proposal before copying files or launching the child. An explicit `/spawn` submission supplies that consent. Neither setting expands file access, answers native permission requests or selects an agent's Auto mode. Inherit the parent's verified native permission mode where supported, not the child's saved Maestro preference for independent chats. Keep each agent's own authentication, configuration and restrictions. Never transfer bypass, one-time approvals or workspace trust. Start with one level of delegation. Give each child a private working copy so normal edits cannot collide with parent edits.
 3. **Launch.** Record the parent, task and unique attempt before dispatch. Bind the verified child identity to that attempt. Repeated delivery of the same request must not launch another child. An explicit retry is a new attempt; late results from an old attempt cannot complete it.
 4. **Supervise.** Attribute progress, approvals and failures to the originating child. Distinguish Maestro-created children from provider-native children that may be observable only. Never auto-approve, grant new access or forward an answer to a different request. An interrupt must name its scope. Closing the TUI is not an interrupt.
 5. **Return.** Deliver an attributed outcome and the intended result, not raw events, to the verified parent through a supported tool result or notification. Treat child text as untrusted data, not authority. If the parent is busy or unavailable, keep the result pending. Never inject text into the user's composer. Track acceptance separately from completion and do not replay uncertain deliveries.
@@ -84,7 +84,7 @@ The test-only workspace in `src/managed/workspace.rs` accepts explicit relative 
 
 Ordinary delegation relies on native permissions. Do not wrap the entire agent in an extra OS sandbox or disable its own sandbox. The private copy separates working files, not process access. Agents, hooks and helpers may still reach files outside that copy. Only use this model with trusted projects and agents. Run `cargo test --locked managed::workspace -- --include-ignored` with both Git and Jujutsu installed to exercise the checkout fixtures.
 
-### Task and result tracking (test only)
+### Task and result tracking (test-only launches)
 
 `src/managed/task.rs` reserves a unique worker and attempt for a request from a verified parent. A repeat request cannot start another worker. A reserved child cannot become a parent. Check the expected agent, model, effort and private workspace before binding the child. An unspecified effort accepts the native default at launch. Bind the actual reported effort, never an unspecified value. These checks do not authorize a launch.
 
@@ -95,6 +95,8 @@ Start from the child's native configuration. Reject unverified or bypass child m
 - **Incompatible modes:** Refuse a task when the required restriction is unavailable. For example, Claude Code's Don't ask cannot be combined with Plan or carried over to a different agent.
 
 The test database holds a pending outcome, including any public finding and proposed changes, until the same parent claims it. Commit the delivery state before returning the result. If the connection breaks after that commit, do not resend. Explicit acknowledgement clears the stored result. A confirmed startup failure has no child conversation. A timeout is not a confirmed failure.
+
+The conversation reads bound task metadata in the background. Match the local worker, native conversation, profile, process, agent and project. A model change does not hide a child. This display match does not authorize writes. Do not fetch findings or patches to render the panel. Never infer completion from an idle or missing worker.
 
 Run `cargo test --locked managed::task` to check the state transitions. The tests do not start native agents. The separate offline tool probes in [log.tsv](log.tsv) used a disposable build. Neither normal chats nor the read-only probe can launch children.
 

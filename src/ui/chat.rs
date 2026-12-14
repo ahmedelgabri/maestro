@@ -45,6 +45,8 @@ pub(super) struct Chat {
     pending: Option<Delivery>,
     watch: Option<Watch>,
     preview: Preview,
+    workers: Result<Vec<managed::workers::Worker>>,
+    collapsed: bool,
     page: isize,
 }
 
@@ -55,7 +57,7 @@ fn missing(error: &anyhow::Error) -> bool {
 }
 
 impl Chat {
-    pub fn open(target: Session, host: Option<&str>) -> Result<Self> {
+    pub fn open(target: Session, host: Option<&str>, sessions: &[Session]) -> Result<Self> {
         let draft = if target.managed_pid.is_some() {
             Some(Draft::load(
                 &storage::state()?,
@@ -73,6 +75,8 @@ impl Chat {
         let writable = draft.is_some();
         let watch = writable.then(|| Watch::open(&target)).transpose()?;
         Ok(Self {
+            workers: managed::workers::load(&target, sessions),
+            collapsed: false,
             target,
             view,
             draft,
@@ -107,7 +111,13 @@ impl Chat {
         }
     }
 
-    pub fn refresh(&mut self, sessions: &[Session], history: Result<Option<Update>>) -> Result<()> {
+    pub fn refresh(
+        &mut self,
+        sessions: &[Session],
+        history: Result<Option<Update>>,
+        workers: Result<Vec<managed::workers::Worker>>,
+    ) -> Result<()> {
+        self.workers = workers;
         let Some(i) = self.target.locate(sessions) else {
             self.target.state = "disconnected".into();
             self.watch = None;
@@ -451,6 +461,10 @@ impl Chat {
                 }
             }
         }
+        if key.code == KeyCode::Char('w') && self.workers.as_ref().is_ok_and(|v| !v.is_empty()) {
+            self.collapsed = !self.collapsed;
+            return Ok(());
+        }
         if let KeyCode::Char(key @ ('d' | '[' | ']')) = key.code {
             return self
                 .view
@@ -571,6 +585,8 @@ impl Chat {
                 frame.render_widget(" Unsupported agent request declined.".yellow(), banner);
             }
         }
+        let shortcut = focused.then_some(if self.editing { "Esc w" } else { "w" });
+        history = super::workers::render(frame, history, &self.workers, self.collapsed, shortcut);
         self.page = history.height.saturating_sub(1).max(1) as isize;
         let rows = if let Some(view) = &mut self.view {
             view.preview(&self.preview)?;

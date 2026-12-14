@@ -15,6 +15,7 @@ pub use model::Model;
 pub use parent::serve as serve_tools;
 pub use permission::{Permission, Permissions};
 mod skills;
+pub mod workers;
 pub use skills::{invocation, skills};
 
 // Keep delegation unreachable from agents until access limits and result delivery are verified.
@@ -76,7 +77,7 @@ impl Action {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Status {
     agent: String,
     worker: String,
