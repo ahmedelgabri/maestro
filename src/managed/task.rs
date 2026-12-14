@@ -1,3 +1,5 @@
+mod launch;
+
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
@@ -115,7 +117,8 @@ impl Attempt {
                 attempt TEXT PRIMARY KEY, task TEXT NOT NULL,
                 parent_worker TEXT NOT NULL, parent TEXT NOT NULL,
                 child_worker TEXT NOT NULL UNIQUE, child TEXT,
-                editing INTEGER NOT NULL, phase TEXT NOT NULL, outcome TEXT, result TEXT,
+                editing INTEGER NOT NULL, phase TEXT NOT NULL, submitted INTEGER NOT NULL DEFAULT 0,
+                outcome TEXT, result TEXT,
                 UNIQUE (parent_worker, task)
             )",
         )?;
@@ -211,6 +214,22 @@ impl Attempt {
             params![identity(child)?, self.id, child.worker],
         )?;
         ensure!(updated == 1, "Attempt already bound");
+        Ok(())
+    }
+
+    // Claim before sending. A broken connection can leave delivery uncertain
+    // even when the child already received the prompt.
+    fn claim_prompt(&self, db: &Connection, child: &Status) -> Result<()> {
+        ensure!(
+            db.is_autocommit(),
+            "Task claim must commit before submission"
+        );
+        let updated = db.execute(
+            "UPDATE attempts SET submitted = 1
+             WHERE attempt = ? AND child = ? AND phase = 'running' AND submitted = 0",
+            params![self.id, identity(child)?],
+        )?;
+        ensure!(updated == 1, "Stale or repeated task submission");
         Ok(())
     }
 
@@ -414,6 +433,12 @@ mod tests {
             child.worker = attempt.worker.clone();
             attempt.bind(&db, &child)?;
             assert!(attempt.bind(&other, &child).is_err());
+            attempt.claim_prompt(&db, &child)?;
+            assert!(
+                attempt
+                    .claim_prompt(&Connection::open(&path)?, &child)
+                    .is_err()
+            );
             assert!(open(&other, &child).is_err());
             let id = child.id.clone();
             child.id = Uuid::new_v4().to_string();
@@ -671,12 +696,19 @@ mod tests {
         assert!(attempt.finish(&db, &child, Outcome::Failed).is_err());
         child.model.as_mut().unwrap().effort = Some("medium".into());
         child.pid += 1;
+        assert!(attempt.claim_prompt(&db, &child).is_err());
         assert!(
             attempt
                 .finish(&db, &child, Outcome::Completed("stale"))
                 .is_err()
         );
         child.pid -= 1;
+        {
+            let tx = db.unchecked_transaction()?;
+            assert!(attempt.claim_prompt(&tx, &child).is_err());
+        }
+        attempt.claim_prompt(&db, &child)?;
+        assert!(attempt.claim_prompt(&db, &child).is_err());
         fs::write(attempt.workspace.path().join("example"), "unexpected")?;
         assert!(
             attempt

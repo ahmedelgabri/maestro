@@ -90,6 +90,20 @@ struct Status {
     profile: [Option<std::ffi::OsString>; 3],
 }
 
+impl Status {
+    // Match the conversation across model switches. Writes must separately
+    // verify the effective model and permissions on a fresh connection.
+    fn same_target(&self, live: &Session) -> bool {
+        live.host_id.as_deref() == Some("local")
+            && live.location.strip_prefix("worker:") == Some(&self.worker)
+            && live.agent.id() == self.agent
+            && live.managed_pid == Some(self.pid)
+            && live.conversation_id.as_ref() == Some(&self.id)
+            && live.cwd == self.cwd
+            && profile(live.agent) == self.profile
+    }
+}
+
 pub fn profile(agent: Agent) -> [Option<std::ffi::OsString>; 3] {
     if agent == Agent::Antigravity {
         return ["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"].map(env::var_os);
@@ -455,6 +469,20 @@ impl Rpc {
             return Ok(None);
         }
         let action: Action = receive(&mut stream)?;
+        // A task remains visible for inspection and one-time approvals. A second
+        // client must not reconfigure it or submit another prompt via /agents.
+        if env::var("MAESTRO_TASK_WORKER").as_deref() == Ok(worker)
+            && matches!(
+                action,
+                Action::Prompt { .. } | Action::SetModel(_) | Action::SetPermission(_)
+            )
+        {
+            let owner = nix::unistd::getppid().as_raw();
+            if owner <= 1 || local::peer_pid(stream.get_ref())? != owner as u32 {
+                send(stream.get_mut(), &false)?;
+                return Ok(None);
+            }
+        }
         match action {
             Action::ParentContext => {
                 let allowed = parent::enabled()
@@ -767,6 +795,13 @@ pub fn serve(id: &str) -> Result<()> {
     nix::unistd::setsid()?;
     ensure!(crate::is_conversation_id(id), "Invalid worker ID");
     let mut command = Command::new("pi");
+    if env::var("MAESTRO_TASK_REVIEW").as_deref() == Ok(id) {
+        // Exclude known writers without enabling tools the user has disabled.
+        command.args([
+            "--exclude-tools",
+            "bash,edit,write,codemode,tool_search,mcp__*",
+        ]);
+    }
     if parent::enabled() {
         parent::pi(&mut command, id)?;
     }

@@ -98,7 +98,9 @@ The test database holds a pending outcome, including any public finding and prop
 
 The conversation reads bound task metadata in the background. Match the local worker, native conversation, profile, process, agent and project. A model change does not hide a child. This display match does not authorize writes. Do not fetch findings or patches to render the panel. Never infer completion from an idle or missing worker.
 
-Run `cargo test --locked managed::task` to check the state transitions. The tests do not start native agents. The separate offline tool probes in [log.tsv](log.tsv) used a disposable build. Neither normal chats nor the read-only probe can launch children.
+The task launcher uses the same worker startup code as an independent chat, but it uses the reserved worker ID and excludes temporary copies from recent projects. Only the launching process can send a task prompt or change the child's model or permissions. Recheck the parent before launch, binding and submission. Commit a single prompt claim against the bound child before sending. A missing reply does not release the claim. Keep the workspace if shutdown is uncertain.
+
+Run `cargo test --locked managed::task` to check the journal without starting agents. For the offline launch test, install all four CLIs, run `cargo build --locked`, then run `cargo test --locked native_workers -- --ignored`. It starts the built executable with disposable profiles and unreachable providers. The test drives dispatch and checks the journal. It does not prove that a model requested a task, completed it or consumed a result. See [log.tsv](log.tsv) for the tested combinations. Neither normal chats nor the read-only probe can launch children.
 
 ### Read-only parent tool probe
 

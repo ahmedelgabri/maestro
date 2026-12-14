@@ -140,6 +140,11 @@ impl Workspace {
         })
     }
 
+    // An uncertain startup or shutdown must not remove a live worker's cwd.
+    pub fn worker_active(&mut self, active: bool) {
+        self.dir.disable_cleanup(active);
+    }
+
     pub fn path(&self) -> &Path {
         self.dir.path()
     }
@@ -322,6 +327,18 @@ mod tests {
             );
             assert_eq!(revision()?, before);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn unconfirmed_shutdown_retains_the_workspace() -> Result<()> {
+        let project = tempfile::tempdir()?;
+        let mut workspace = Workspace::prepare(project.path(), &[])?;
+        let path = workspace.path().to_owned();
+        workspace.worker_active(true);
+        drop(workspace);
+        assert!(path.is_dir());
+        fs::remove_dir(path)?;
         Ok(())
     }
 

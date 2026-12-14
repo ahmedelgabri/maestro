@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use rusqlite::Connection;
 
-use super::{Status, profile};
+use super::Status;
 use crate::{Agent, Session, is_conversation_id, storage};
 
 // The first state takes priority when the strip only has room for one line.
@@ -23,18 +23,6 @@ pub struct Worker {
     pub id: String,
     pub editing: bool,
     pub activity: Activity,
-}
-
-// Model and permission changes must not detach the panel from the conversation.
-// This display match must never authorize delivery or a write.
-fn matches(saved: &Status, live: &Session) -> bool {
-    live.host_id.as_deref() == Some("local")
-        && live.location.strip_prefix("worker:") == Some(&saved.worker)
-        && live.agent.id() == saved.agent
-        && live.managed_pid == Some(saved.pid)
-        && live.conversation_id.as_ref() == Some(&saved.id)
-        && live.cwd == saved.cwd
-        && profile(live.agent) == saved.profile
 }
 
 pub fn load(parent: &Session, sessions: &[Session]) -> Result<Vec<Worker>> {
@@ -67,7 +55,7 @@ pub(super) fn for_chat(
     let mut rows = query.query([id])?;
     while let Some(row) = rows.next()? {
         let saved: Status = serde_json::from_str(row.get_ref(0)?.as_str()?)?;
-        if !matches(&saved, parent) {
+        if !saved.same_target(parent) {
             continue;
         }
         let child: Status = serde_json::from_str(row.get_ref(1)?.as_str()?)?;
@@ -84,7 +72,7 @@ pub(super) fn for_chat(
         let activity = match row.get_ref(4)?.as_str()? {
             "running" => match sessions
                 .iter()
-                .find(|s| matches(&child, s))
+                .find(|s| child.same_target(s))
                 .map(|s| s.state.as_str())
             {
                 Some("blocked") => Blocked,

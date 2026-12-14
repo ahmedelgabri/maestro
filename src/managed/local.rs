@@ -53,12 +53,12 @@ fn connect(agent: Agent, id: &str) -> Result<(Session, BufReader<UnixStream>)> {
     channel(agent, id, socket(agent, id)?, TIMEOUT)
 }
 
-fn channel(
+pub(super) fn report(
     agent: Agent,
     id: &str,
     path: PathBuf,
     timeout: Duration,
-) -> Result<(Session, BufReader<UnixStream>)> {
+) -> Result<(Status, BufReader<UnixStream>)> {
     let stream = UnixStream::connect(path)?;
     let pid = peer_pid(&stream)?;
     stream.set_read_timeout(Some(timeout))?;
@@ -78,10 +78,21 @@ fn channel(
         path.is_absolute() && !status.cwd.chars().any(char::is_control),
         "Invalid project"
     );
+    Ok((status, stream))
+}
+
+fn channel(
+    agent: Agent,
+    id: &str,
+    path: PathBuf,
+    timeout: Duration,
+) -> Result<(Session, BufReader<UnixStream>)> {
+    let (status, stream) = report(agent, id, path, timeout)?;
+    let path = Path::new(&status.cwd);
     let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("root");
     let session = Session {
         location: format!("worker:{id}"),
-        managed_pid: Some(pid),
+        managed_pid: Some(status.pid),
         model: status.model,
         permissions: status.permissions,
         agent,
@@ -222,83 +233,150 @@ pub fn start(
     approval: Option<&super::ClaudeWorkspace>,
     permission: Permission,
 ) -> Result<Session> {
-    ensure!(
-        project::resolve(Path::new(cwd))? == cwd,
-        "Project path changed. Select it again."
-    );
-    let workspace = (agent == Agent::Claude)
-        .then(|| super::ClaudeWorkspace::authorize(cwd, approval))
-        .transpose()?;
-    project::remember(&storage::state()?, cwd)?;
     let id = uuid::Uuid::new_v4().to_string();
-    let path = socket(agent, &id)?;
-    let mut command = Command::new(env::current_exe()?);
-    match agent {
-        Agent::Pi => command.args(["pi-worker", &id]),
-        Agent::Codex | Agent::Claude | Agent::Antigravity => {
-            let model = model.context("Choose an agent model first")?;
-            command.args(["model-worker", agent.id(), &id, &model.provider, &model.id])
-        }
+    let launch = Launch {
+        id: &id,
+        agent,
+        cwd,
+        model,
+        approval,
+        permission,
+        task_review: None,
     };
-    let mut worker = command
-        .current_dir(cwd)
-        .env_remove("REX_BLOCK")
-        .env_remove("REX_SESSION")
-        .env_remove("REX_CLIENT")
-        .env_remove("REX_SERVER")
-        .env_remove("OSC7577_TOKEN")
-        .stdin(if agent != Agent::Pi {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    if agent != Agent::Pi {
-        send(
-            worker.stdin.as_mut().context("Missing worker input")?,
-            &permission,
-        )?;
-    }
-    // Only the new worker receives this exact workspace identity. Never export trust to its environment.
-    if let Some(workspace) = workspace {
-        send(
-            &mut worker.stdin.take().context("Missing worker input")?,
-            &workspace,
-        )?;
-    }
-    let pid = worker.id();
-    // Reap while the TUI is open. If it quits first, the OS adopts the worker.
-    let reaper = thread::spawn(move || worker.wait());
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
+    let worker = launch.spawn(&env::current_exe()?)?;
+    launch.ready(&worker)
+}
+
+pub(super) struct Launch<'a> {
+    pub id: &'a str,
+    pub agent: Agent,
+    pub cwd: &'a str,
+    pub model: Option<&'a Model>,
+    pub approval: Option<&'a super::ClaudeWorkspace>,
+    pub permission: Permission,
+    pub task_review: Option<bool>,
+}
+
+pub(super) struct Worker {
+    pub pid: u32,
+    pub reaper: thread::JoinHandle<io::Result<std::process::ExitStatus>>,
+    startup: Result<()>,
+}
+
+impl Launch<'_> {
+    // Once spawn succeeds, keep the process handle even if setup or the handshake fails.
+    pub fn spawn(&self, binary: &Path) -> Result<Worker> {
+        let Self {
+            agent,
+            cwd,
+            model,
+            approval,
+            id,
+            ..
+        } = *self;
         ensure!(
-            !reaper.is_finished(),
-            "{} worker exited. Check permissions, installation, project and model.",
-            agent.label()
+            project::resolve(Path::new(cwd))? == cwd,
+            "Project path changed. Select it again."
         );
-        if path.exists() {
-            let (session, _) = connect(agent, &id)
-                .context("Cannot verify worker. Check /agents before starting again.")?;
-            ensure!(
-                session.managed_pid == Some(pid) && session.cwd == cwd,
-                "Agent target changed"
-            );
-            ensure!(
-                agent == Agent::Pi
-                    || session
-                        .permissions
-                        .as_ref()
-                        .is_some_and(|p| permission.accepts(p.current)),
-                "Permissions unconfirmed. No prompt sent. Check /agents."
-            );
-            return Ok(session);
+        let workspace = (agent == Agent::Claude)
+            .then(|| super::ClaudeWorkspace::authorize(cwd, approval))
+            .transpose()?;
+
+        if self.task_review.is_none() {
+            project::remember(&storage::state()?, cwd)?;
         }
+        let path = socket(agent, id)?;
         ensure!(
-            Instant::now() < deadline,
-            "Worker startup timed out. Check /agents before starting again."
+            !path.try_exists()? && !path.with_extension("stop").try_exists()?,
+            "Worker already exists"
         );
-        thread::sleep(Duration::from_millis(40));
+        let mut command = Command::new(binary);
+        match agent {
+            Agent::Pi => command.args(["pi-worker", id]),
+            Agent::Codex | Agent::Claude | Agent::Antigravity => {
+                let model = model.context("Choose an agent model first")?;
+                command.args(["model-worker", agent.id(), id, &model.provider, &model.id])
+            }
+        };
+        command
+            .env_remove("MAESTRO_TASK_WORKER")
+            .env_remove("MAESTRO_TASK_REVIEW");
+        if let Some(review) = self.task_review {
+            command
+                .env_remove("MAESTRO_AGENT_TOOLS")
+                .env("MAESTRO_TASK_WORKER", id);
+            if review {
+                command.env("MAESTRO_TASK_REVIEW", id);
+            }
+        }
+        let mut worker = command
+            .current_dir(cwd)
+            .env_remove("REX_BLOCK")
+            .env_remove("REX_SESSION")
+            .env_remove("REX_CLIENT")
+            .env_remove("REX_SERVER")
+            .env_remove("OSC7577_TOKEN")
+            .stdin(if agent != Agent::Pi {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        // Send trust only over this worker's private pipe.
+        let startup = match worker.stdin.take() {
+            Some(mut input) => send(&mut input, &self.permission).and_then(|_| {
+                if let Some(workspace) = workspace {
+                    send(&mut input, &workspace)?;
+                }
+                Ok(())
+            }),
+            None if agent == Agent::Pi => Ok(()),
+            None => Err(anyhow::anyhow!("Missing worker input")),
+        };
+        let pid = worker.id();
+        let reaper = thread::spawn(move || worker.wait());
+        Ok(Worker {
+            pid,
+            reaper,
+            startup,
+        })
+    }
+
+    pub fn ready(&self, worker: &Worker) -> Result<Session> {
+        let Self { agent, id, cwd, .. } = *self;
+        ensure!(worker.startup.is_ok(), "Worker initialization unconfirmed");
+        let path = socket(agent, id)?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            ensure!(
+                !worker.reaper.is_finished(),
+                "{} worker exited. Check permissions, installation, project and model.",
+                agent.label()
+            );
+            if path.exists() {
+                let (session, _) = connect(agent, id)
+                    .context("Cannot verify worker. Check /agents before starting again.")?;
+                ensure!(
+                    session.managed_pid == Some(worker.pid) && session.cwd == cwd,
+                    "Agent target changed"
+                );
+                ensure!(
+                    agent == Agent::Pi
+                        || session
+                            .permissions
+                            .as_ref()
+                            .is_some_and(|p| self.permission.accepts(p.current)),
+                    "Permissions unconfirmed. No prompt sent. Check /agents."
+                );
+                return Ok(session);
+            }
+            ensure!(
+                Instant::now() < deadline,
+                "Worker startup timed out. Check /agents before starting again."
+            );
+            thread::sleep(Duration::from_millis(40));
+        }
     }
 }
