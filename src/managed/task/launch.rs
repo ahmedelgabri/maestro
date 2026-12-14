@@ -12,7 +12,7 @@ use crate::{
     managed::{self, Action, ClaudeWorkspace, Outcome as Reply, Permission, Status, local},
 };
 
-fn current(target: &Session) -> Result<Status> {
+pub(super) fn current(target: &Session) -> Result<Status> {
     let id = target
         .location
         .strip_prefix("worker:")
@@ -196,9 +196,34 @@ impl Bound {
         managed::receive(&mut stream)
     }
 
+    pub(super) fn monitor(self, db: &Connection) -> Result<()> {
+        use managed::completion::Completion;
+        loop {
+            let outcome = match self.completion()? {
+                Some(outcome) => outcome,
+                None => {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    continue;
+                }
+            };
+            return self.finish(
+                db,
+                match &outcome {
+                    Completion::Completed(text) => Outcome::Completed(text),
+                    Completion::Cancelled => Outcome::Cancelled,
+                    Completion::Failed => Outcome::Failed,
+                },
+            );
+        }
+    }
+
     pub(super) fn finish(mut self, db: &Connection, outcome: Outcome) -> Result<()> {
         let status = current(&self.target);
         self.attempt.shutdown(self.worker, Some(&self.target))?;
-        self.attempt.finish(db, &status?, outcome)
+        let status = status?;
+        if matches!(outcome, Outcome::Completed(_)) && status.state != "idle" {
+            return self.attempt.finish(db, &status, Outcome::Failed);
+        }
+        self.attempt.finish(db, &status, outcome)
     }
 }

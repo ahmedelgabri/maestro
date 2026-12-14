@@ -1,6 +1,6 @@
 # Proposed terminal experience
 
-**Design target.** Local Pi, Codex and Claude Code workers, the project picker, fuzzy search, live agent overview and model switching are implemented. Antigravity uses the same controls and supports read-only saved history. Its inline diffs are available only while the worker runs. Inline review is available for supported local permission requests. Host selection and delegation remain proposals. See [README.md](../README.md) for current behavior. The examples use illustrative model and project names, not a fixed catalog.
+**Design target.** Local Pi, Codex and Claude Code workers, the project picker, fuzzy search, live agent overview and model switching are implemented. Antigravity uses the same controls and supports read-only saved history. Its inline diffs are available only while the worker runs. Inline review is available for supported local permission requests. Host selection remains a proposal. Delegation is available only through the opt-in development tools. See [README.md](../README.md) for current behavior. The examples use illustrative model and project names, not a fixed catalog.
 
 ## 1. Start typing
 
@@ -78,7 +78,7 @@ Before the first send, `/agent` changes the draft's agent. Afterwards, offer a n
 
 The parent chooses how to act using Maestro tools. The user does not need to learn a spawning command. If the requested agent or access limit is unavailable, state that explicitly instead of substituting a worker. For a requested action that needs consent, show the task, agent, model, target and access before it runs.
 
-The worker strip appears only for bound children. It never takes keyboard focus. Press **Esc** to leave the composer, then **w** to collapse or expand the strip. Narrow terminals show one line. The current implementation shows the agent, review or edit, short worker ID and state. Only the test harness can create these tasks. A completed worker can still have a result waiting for the parent. Show `Result pending` until the parent can receive it. The parent's reply, not the status strip, is the outcome.
+The worker strip appears only for bound children. It never takes keyboard focus. Press **Esc** to leave the composer, then **w** to collapse or expand the strip. Narrow terminals show one line. The current implementation shows the agent, review or edit, short worker ID and state. Only explicitly scoped development workers can create these tasks. A completed worker can still have a result waiting for the parent. Show `Result pending` until the parent can receive it. The parent's reply, not the status strip, is the outcome.
 
 ## 4. Inspect and return
 
@@ -118,9 +118,9 @@ The worker strip appears only for bound children. It never takes keyboard focus.
 
 Use `/permissions` or **Ctrl+P** in a draft or idle chat with Claude Code, Codex or Antigravity. Show the mode in the header. Pi has no native mode selector, so omit the command and indicator. Keep **Ctrl+G** available for native requests on all four agents. Remember ordinary choices for that project and agent profile across restarts. Confirm bypass explicitly for one chat only. Reconnecting to that chat is not a new grant. A new chat uses the prior ordinary choice, never the previous chat's bypass.
 
-## Agreed delegation behavior (not implemented)
+## Agreed delegation behavior (experimental)
 
-- Ask the parent in ordinary language or use `/spawn` to choose an agent, model, effort and task. Both paths show the child in the same conversation and return its result to the parent.
+- The parent can call a scoped tool from the conversation. The development configuration fixes one model per allowed agent. Successful model-led delegation still needs verification. The planned `/spawn` shortcut will let the user choose an agent, model, effort and task explicitly.
 - **Automatic** is the default for delegation. The parent can start a child within the allowed scope without a separate Maestro confirmation. **Ask first** prompts before each parent-requested launch and defaults to Decline. Submitting `/spawn` counts as consent for that task in either mode.
 - Children inherit the parent's native permission mode where supported. A child can edit when the task and both agents' permissions allow it. Do not ask for a second approval just because a child can edit. Keep native trust and permission prompts, including stricter rules on the child.
 - Editing children work on private copies of authorized files. They return proposed changes to the parent, not commits to the user's repository. If the parent's file changed in the meantime, flag the conflict. The parent integrates changes with its own tools and permission checks.

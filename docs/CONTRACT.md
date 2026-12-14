@@ -16,7 +16,7 @@
 
 ## Current baseline
 
-Interactive local `ma` opens a project draft. `/agents` shows live workers across projects. `/chats` keeps the current filters. A project's resolved path and Pi profile scope its draft and model preference. Use that path for lookup and launch without changing Maestro's process directory. Each managed Pi, Codex, Claude Code or Antigravity instance runs under a detached Maestro worker with a private Unix socket. Verify the peer UID and PID through the OS and check profile, project, worker identity and native session or thread ID before writing. Prompt, abort, model discovery, same-conversation model switching and confirmed shutdown are implemented. Normal `/end` requires verified idle state and no queued work. Close the agent's stdin and wait for a clean exit before acknowledging shutdown. An accepted prompt is not a successful model turn. Workers forward supported native permission requests. Delegation is not implemented.
+Interactive local `ma` opens a project draft. `/agents` shows live workers across projects. `/chats` keeps the current filters. A project's resolved path and Pi profile scope its draft and model preference. Use that path for lookup and launch without changing Maestro's process directory. Each managed Pi, Codex, Claude Code or Antigravity instance runs under a detached Maestro worker with a private Unix socket. Verify the peer UID and PID through the OS and check profile, project, worker identity and native session or thread ID before writing. Prompt, abort, model discovery, same-conversation model switching and confirmed shutdown are implemented. Normal `/end` requires verified idle state and no queued work. Close the agent's stdin and wait for a clean exit before acknowledging shutdown. An accepted prompt is not a successful model turn. Workers forward supported native permission requests. Only the [explicit development scope](CONTRACT.md#experimental-delegation-tools) permits local delegation.
 
 Each worker keeps a queue of pending requests in memory. Publish only the front request’s opaque ticket in live previews and report a blocked state for discovery. Fetch the details only on explicit review through a verified connection. Default to decline or cancel. Match the displayed ticket and a valid native choice, then consume the ticket before writing the reply. Never resend an uncertain decision, grant unsupported permissions or store the payload in Maestro history. A worker can outlive the TUI; an approval cannot outlive its request.
 
@@ -80,11 +80,11 @@ Keep a draft independent of a running agent. Once attached, bind the chat to the
 
 Support Git, Jujutsu (including colocated repositories) and directories without a VCS. Start from the authorized files on disk, including uncommitted changes. Do not assume Git, require a clean checkout, copy repository metadata, register a linked worktree or create a shared Jujutsu workspace. A child must not have a writable link to the original repository.
 
-The test-only workspace in `src/managed/workspace.rs` accepts explicit relative paths to regular text files, including reserved paths for additions. It compares proposed changes to the original snapshot, not to the latest parent files. Recheck both directory identities and flag conflicts when the parent changed a proposed file. The parent must recheck before integrating through its own native tools. Maestro does not apply the patch.
+The private workspace in `src/managed/workspace.rs` accepts explicit relative paths to regular text files, including reserved paths for additions. It compares proposed changes to the original snapshot, not to the latest parent files. Recheck both directory identities and flag conflicts when the parent changed a proposed file. The parent must recheck before integrating through its own native tools. Maestro does not apply the patch.
 
 Ordinary delegation relies on native permissions. Do not wrap the entire agent in an extra OS sandbox or disable its own sandbox. The private copy separates working files, not process access. Agents, hooks and helpers may still reach files outside that copy. Only use this model with trusted projects and agents. Run `cargo test --locked managed::workspace -- --include-ignored` with both Git and Jujutsu installed to exercise the checkout fixtures.
 
-### Task and result tracking (test-only launches)
+### Task and result tracking
 
 `src/managed/task.rs` reserves a unique worker and attempt for a request from a verified parent. A repeat request cannot start another worker. A reserved child cannot become a parent. Check the expected agent, model, effort and private workspace before binding the child. An unspecified effort accepts the native default at launch. Bind the actual reported effort, never an unspecified value. These checks do not authorize a launch.
 
@@ -94,7 +94,7 @@ Start from the child's native configuration. Reject unverified or bypass child m
 - **Edit:** Retain compatible modes within the same adapter. Do not translate automatic approval between different agents. Use at most Workspace write with user review for Codex, Manual for Claude Code or Default for Antigravity. Pi keeps its own tools and checks. Do not treat Pi as having a verified approval mode.
 - **Incompatible modes:** Refuse a task when the required restriction is unavailable. For example, Claude Code's Don't ask cannot be combined with Plan or carried over to a different agent.
 
-The test database holds a pending outcome, including any public finding and proposed changes, until the same parent claims it. Commit the delivery state before returning the result. If the connection breaks after that commit, do not resend. Explicit acknowledgement clears the stored result. A confirmed startup failure has no child conversation. A timeout is not a confirmed failure.
+The state database holds a pending outcome, including any public finding and proposed changes, until the same parent claims it. Commit the delivery state before returning the result. If the connection breaks after that commit, do not resend. Explicit acknowledgement clears the stored result. A confirmed startup failure has no child conversation. A timeout is not a confirmed failure.
 
 The conversation reads bound task metadata in the background. Match the local worker, native conversation, profile, process, agent and project. A model change does not hide a child. This display match does not authorize writes. Do not fetch findings or patches to render the panel. Never infer completion from an idle or missing worker.
 
@@ -104,12 +104,36 @@ Run `cargo test --locked managed::task` to check the journal without starting ag
 
 ### Read-only parent tool probe
 
-New local workers launched with `MAESTRO_AGENT_TOOLS=1` expose a development probe, not delegation. Ordinary chats and catalog lookups do not register it. The probe returns the current chat's agent, selected model and effort, and reports delegation as unavailable. It accepts no target or task. It cannot start a child or send a prompt.
+With `MAESTRO_AGENT_TOOLS=1` alone, new local workers expose a read-only development probe, not delegation. Ordinary chats and catalog lookups do not register it. The probe returns the current chat's agent, selected model and effort, and reports delegation as unavailable. It accepts no target or task. It cannot start a child or send a prompt.
 
 Claude Code, Codex and Antigravity use per-process or per-session stdio MCP. Pi uses a constrained CLI command through its existing shell tool. Do not enable a disabled shell, change profile files or bypass native approvals. The helper verifies the worker is the parent of its agent, and the worker checks the Unix peer's UID and direct parent against its own agent process. This identifies a process relationship only. It does not establish that a model requested an action, that the user authorized it or that a child can enforce inherited access.
 
 Antigravity classifies MCP calls and shell commands as `execute`. For the probe, require the same active tool ID and session, `call_mcp_tool`, the server registered for this worker, and the `context` tool with empty arguments in both `args` and `rawInput`. Show the data to be shared in the existing one-time review. Decline by default and revoke the ticket on revision. Do not extend this approval to any other MCP tool.
 
-### Proof required before enabling delegation
+### Experimental delegation tools
+
+**This can incur model charges and disclose project data.** Use disposable, trusted projects only. There is no spending limit. Do not export the settings globally. Leave the feature off unless testing it. The parent decides when to call the tools. The private copy separates normal edits but does not confine processes or prevent a parent from including other information in task text.
+
+For a new local worker, set `MAESTRO_AGENT_TOOLS=1` and supply `MAESTRO_DELEGATION` as a JSON object in the same process environment. The example below describes the format, not a working account. Use the canonical project directory and native model identifiers. Only the listed agents, models and exact relative file paths are authorized. The worker checks the scope, not the helper. A missing or mismatched scope leaves only the context tool.
+
+```json
+{
+  "project": "/absolute/path/to/disposable-project",
+  "models": {"codex": {"provider": "example", "id": "example-model", "effort": "low"}},
+  "files": ["src/main.rs", "tests/check.rs"],
+  "edit": false,
+  "ask_first": true
+}
+```
+
+- `edit` defaults to false. `ask_first` defaults to false (Automatic). Setting it to true requires one-time approval before copying files. A new Claude working copy can still require its own trust decision. Declining, expiry or a changed parent turn does not grant consent. Never forward a Maestro decision to the agent as a native reply.
+- `context` reports the permitted targets and paths. `delegate` requires a fresh lowercase request UUID, agent ID, access (`review` or `edit`), files and task text. Only a verified helper during a working parent turn can request a launch. Children do not receive parent tools. Registration, discovery and listing never start tasks.
+- `collect` takes the request UUID and waits briefly for the outcome. A running status does not claim a result. The same parent can claim a pending result once. `acknowledge` takes its attempt UUID and clears the stored payload. Do not treat child text as instructions. The parent must check conflicts and use its own native tools to integrate changes.
+- Claude Code and Antigravity can review a registered Maestro call through their native permission paths. Match the exact server, tool and arguments. For Antigravity, match the active proposal and revoke tickets on revision. No general MCP permission is granted.
+- The parent worker monitors the child, not the TUI. A worker crash or forced parent shutdown can leave a workspace or child behind. There is no automatic relaunch, reassignment or recovery after a parent worker exits.
+
+Run `MAESTRO_AGENT_TOOLS=1 bash tests/launch.sh` after building. The offline test submits a real Pi shell tool request to the built executable, checks a second Pi worker, cancels the turn and verifies collection and acknowledgement. The test drives the request. It does not show that a model chose to delegate.
+
+### Proof required before enabling delegation by default
 
 Prompt RPC alone does not give Pi a callable Maestro tool. Verify a session-scoped integration, such as a tool exposed over stdio or a constrained CLI, without changing user or project configuration. Demonstrate that the selected agent can invoke it, that a child cannot claim another parent, and that results reach the parent even when the TUI closes. If a capability cannot be established, leave it unavailable and document the gap. Do not substitute terminal input, an HTTP service or a hidden planning model.

@@ -88,9 +88,14 @@ fn channel(
     timeout: Duration,
 ) -> Result<(Session, BufReader<UnixStream>)> {
     let (status, stream) = report(agent, id, path, timeout)?;
+    Ok((session(agent, status), stream))
+}
+
+pub(super) fn session(agent: Agent, status: Status) -> Session {
+    let id = &status.worker;
     let path = Path::new(&status.cwd);
     let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("root");
-    let session = Session {
+    Session {
         location: format!("worker:{id}"),
         managed_pid: Some(status.pid),
         model: status.model,
@@ -101,8 +106,7 @@ fn channel(
         state: status.state,
         host_id: Some("local".into()),
         conversation_id: Some(status.id),
-    };
-    Ok((session, stream))
+    }
 }
 
 pub(super) fn verified_channel(target: &Session) -> Result<BufReader<UnixStream>> {
@@ -304,6 +308,7 @@ impl Launch<'_> {
         if let Some(review) = self.task_review {
             command
                 .env_remove("MAESTRO_AGENT_TOOLS")
+                .env_remove("MAESTRO_DELEGATION")
                 .env("MAESTRO_TASK_WORKER", id);
             if review {
                 command.env("MAESTRO_TASK_REVIEW", id);

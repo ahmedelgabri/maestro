@@ -226,7 +226,8 @@ struct State {
     session: String,
     opening: Option<u64>,
     commands: BTreeMap<String, String>,
-    context_server: Option<String>,
+    registered: Option<super::parent::Registered>,
+    maestro_calls: BTreeMap<String, Value>,
     models: Vec<Model>,
     config: Value,
     changing: Option<u64>,
@@ -339,6 +340,7 @@ impl State {
         self.prompt = None;
         self.cancelling = false;
         self.tools.clear();
+        self.maestro_calls.clear();
         self.patches.clear();
         self.publish(live, "");
     }
@@ -347,17 +349,25 @@ impl State {
         match tool["kind"].as_str() {
             // ACP also tags MCP calls as execute. A title is not proof of the server or input.
             Some("execute") if tool["name"] == "call_mcp_tool" => {
-                if let Some(server) = &self.context_server
-                    && tool["args"]
-                        == json!({"ServerName":server,"ToolName":"context","Arguments":{}})
-                    && tool["rawInput"] == tool["args"]
+                let args = &tool["args"];
+                if let Some(server) = &self.registered
+                    && args["ServerName"] == server.name
+                    && args.as_object().is_some_and(|fields| fields.len() == 3)
+                    && tool["rawInput"] == *args
                     && tool["locations"].is_null()
                     && tool["content"].is_null()
+                    && let Some(name) = args["ToolName"].as_str()
+                    && server.review(name, &args["Arguments"]).is_some()
                 {
-                    "context"
-                } else {
-                    "tool"
+                    return match name {
+                        "context" => "context",
+                        "delegate" => "delegate",
+                        "collect" => "collect",
+                        "acknowledge" => "acknowledge",
+                        _ => "tool",
+                    };
                 }
+                "tool"
             }
             Some("execute") => "command",
             Some("edit") => "edit",
@@ -404,6 +414,14 @@ impl State {
                     .iter()
                     .any(|key| update.get(key).is_some());
                 let finished = matches!(update["status"].as_str(), Some("completed" | "failed"));
+                let prior_call = if finished || revised {
+                    self.maestro_calls.remove(id).is_some()
+                } else {
+                    false
+                };
+                if !finished && matches!(name, "context" | "delegate" | "collect" | "acknowledge") {
+                    self.maestro_calls.insert(id.into(), update["args"].clone());
+                }
                 // Invalidate a pending decision before computing a replacement diff.
                 if finished {
                     live.finish_item(id);
@@ -442,9 +460,7 @@ impl State {
                         success,
                         changes,
                     });
-                } else if update.get("kind").is_some()
-                    || !self.tools.contains_key(id)
-                    || (revised && self.tools[id] == "context")
+                } else if update.get("kind").is_some() || !self.tools.contains_key(id) || prior_call
                 {
                     self.tools.insert(id.into(), name.into());
                 }
@@ -463,8 +479,14 @@ impl State {
             && let Some(id) = params["toolCall"]["toolCallId"].as_str()
             && let Some(active) = self.tools.get(id)
             && active == self.tool_name(&params["toolCall"])
-            && let Some(request) =
-                Request::antigravity(event, active, self.patches.get(id).map(Vec::as_slice))
+            && (params["toolCall"]["name"] != "call_mcp_tool"
+                || self.maestro_calls.get(id) == Some(&params["toolCall"]["args"]))
+            && let Some(request) = Request::antigravity(
+                event,
+                active,
+                self.patches.get(id).map(Vec::as_slice),
+                self.registered.as_ref(),
+            )
         {
             live.enqueue(request);
             return None;
@@ -606,7 +628,10 @@ impl Chat {
         if super::parent::enabled() {
             let (name, mut spec) = super::parent::config(Agent::Antigravity, worker)?;
             spec["name"] = json!(name);
-            self.state.lock().unwrap().context_server = Some(name);
+            self.state.lock().unwrap().registered = Some(super::parent::Registered {
+                name,
+                scope: super::task::tools::Scope::load(),
+            });
             spec["env"] = json!([]);
             servers.push(spec);
         }
@@ -1104,7 +1129,7 @@ mod tests {
             "no"
         );
         event["params"]["toolCall"]["content"][1]["newText"] = Value::Null;
-        assert!(Request::antigravity(&event, "edit", None).is_none());
+        assert!(Request::antigravity(&event, "edit", None, None).is_none());
         observe(
             &mut state,
             &live,
@@ -1126,7 +1151,10 @@ mod tests {
         observe(&mut state, &live, tool.clone());
         assert_eq!(state.permission(&live, &event), Some(cancelled(&json!(8))));
 
-        state.context_server = Some("maestro_01234567".into());
+        state.registered = Some(crate::managed::parent::Registered {
+            name: "maestro_01234567".into(),
+            scope: None,
+        });
         observe(&mut state, &live, tool.clone());
         for (field, value) in [
             ("ServerName", json!("maestro_76543210")),
@@ -1162,6 +1190,50 @@ mod tests {
         );
         assert!(live.answer(&ticket, 1).is_none());
         assert_eq!(state.permission(&live, &event), Some(cancelled(&json!(8))));
+        Ok(())
+    }
+
+    #[test]
+    fn delegated_approval_pins_the_server_and_the_exact_task() -> Result<()> {
+        let live = Broadcast::default();
+        let mut state = active();
+        let registered = crate::managed::parent::Registered {
+            name: "maestro_test".into(),
+            scope: Some(serde_json::from_value(json!({"project":"/project",
+                "models":{"pi":{"provider":"offline","id":"test"}},"files":["example"]}))?),
+        };
+        let args = json!({"request":uuid::Uuid::new_v4().to_string(),"agent":"pi","access":"review","files":["example"],"task":"Check example"});
+        let mut claude = json!({"request_id":"one","request":{"subtype":"can_use_tool","tool_name":"mcp__maestro_test__delegate","input":args}});
+        let request = Request::claude(&claude, Some(&registered)).unwrap();
+        assert_eq!(request.review.choices[0], "Decline");
+        assert!(request.review.details.contains("Check example"));
+        claude["request"]["tool_name"] = json!("mcp__maestro_other__delegate");
+        assert!(Request::claude(&claude, Some(&registered)).is_none());
+        state.registered = Some(registered);
+        let input = json!({"ServerName":"maestro_test","ToolName":"delegate","Arguments":args});
+        let tool = json!({"sessionUpdate":"tool_call","kind":"execute","name":"call_mcp_tool",
+            "status":"pending","toolCallId":"a","args":input,"rawInput":input});
+        let mut event = json!({"id":8,"params":{"sessionId":"ours","toolCall":tool,"options":[
+            {"optionId":"allow","kind":"allow_once"},{"optionId":"deny","kind":"reject_once"}]}});
+        observe(&mut state, &live, tool);
+        assert!(state.permission(&live, &event).is_none());
+        let ticket = reconnect(&live)?.ticket.unwrap();
+        assert!(
+            live.review(&ticket)
+                .unwrap()
+                .details
+                .contains("Check example")
+        );
+        for field in ["args", "rawInput"] {
+            event["params"]["toolCall"][field]["Arguments"]["task"] = json!("Other task");
+        }
+        assert!(state.permission(&live, &event).is_some());
+        observe(
+            &mut state,
+            &live,
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"a","args":{}}),
+        );
+        assert!(live.answer(&ticket, 1).is_none());
         Ok(())
     }
 
@@ -1221,7 +1293,7 @@ mod tests {
         );
         assert!(live.answer(&ticket, 1).is_none());
         event["params"]["toolCall"]["rawInput"]["unknown"] = json!("hidden");
-        assert!(Request::antigravity(&event, "command", None).is_none());
+        assert!(Request::antigravity(&event, "command", None, None).is_none());
         Ok(())
     }
 

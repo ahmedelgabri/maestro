@@ -126,7 +126,7 @@ A waiting worker appears as **blocked** in `ma ls` and under **Needs you** in `/
 | Pi | Extension confirmations and selections, including native choices and timeouts. Pi itself does not ask before every tool call. |
 | Claude Code | Bash, Read, Edit and Write. Decline or allow once. Edits show the proposed replacements. Writes show the new file contents, not a comparison with the current file. |
 | Codex | Command and network approvals, plus file changes with a matching proposed patch. Session approval is offered where supported by the native request. |
-| Antigravity | Commands and edits with a matching active tool and explicit one-time choices. Edits require structured diffs for every proposed change. With the [development probe](CONTRACT.md#read-only-parent-tool-probe) enabled, Ctrl+G can also review a request to read this chat’s agent, model, effort and delegation availability. Other requests are cancelled. |
+| Antigravity | Commands and edits with a matching active tool and explicit one-time choices. Edits require structured diffs for every proposed change. With the [development probe](CONTRACT.md#read-only-parent-tool-probe) enabled, Ctrl+G can also review the registered Maestro context call. The experimental delegation tools require their own matching proposals. Other requests are cancelled. |
 
 Unsupported requests, including free-form dialogs, broader permission grants and unverified patches, are rejected rather than approved. These controls require a worker started with approval support. Pi dialogs were verified with a real extension and Claude Code with a live Write approval. A live Codex command request offered **Cancel turn** and **Allow once**. The command ran only after **Allow once** was selected.
 
@@ -172,6 +172,14 @@ Press **Esc** to enter navigation, then **d** to expand the latest visible edit.
 
 Stars and tags stay in Maestro. They follow the host, agent and conversation UUID. Sessions without a verified conversation ID remain searchable but cannot be starred or tagged. The views show live sessions only.
 
+## Experimental delegation
+
+Normal chats have no delegation tools. For the opt-in development path, see the [scope and verification requirements](CONTRACT.md#experimental-delegation-tools). It can share files with other providers and incur charges. Use only disposable, trusted projects. Manual `/spawn` is not available.
+
+When a child starts, **Workers** appears above the composer. Press **Esc**, then **w** to collapse or expand it. Press **i** to resume typing. Narrow terminals show a summary. For a child waiting on native approval, open that worker in `/agents` and press **Ctrl+G**. For a launch or Claude workspace trust request, use **Ctrl+G** in the parent chat. Both default to **Decline**.
+
+**Result pending** means the parent has not collected the result. **Delivery unknown** means the result has been claimed but not acknowledged. Maestro does not resend it. Quitting the interface leaves the workers running. Do not end the parent while children are active. Stopping the parent worker can leave children running independently and prevent cleanup or delivery.
+
 ## Local history and storage
 
 Maestro indexes native JSONL history for all four agents when you open a saved conversation. It reads one JSONL record at a time and loads messages for the visible part of the terminal. Refresh indexes appended records and waits for incomplete records to finish. There is no fixed transcript size limit. The initial scan still depends on file size, and a single large record can require substantial memory.
@@ -179,13 +187,13 @@ Maestro indexes native JSONL history for all four agents when you open a saved c
 | SQLite file | Contents | Default directory |
 | --- | --- | --- |
 | `index.sqlite3` | Rebuildable session metadata, entry IDs, parent links, byte ranges, edit IDs and branch positions | `$XDG_CACHE_HOME/maestro` or `~/.cache/maestro` |
-| `state.sqlite3` | Reading positions, stars, tags, drafts, selected skill names and paths, model, effort and ordinary permission choices, the ten most recent project directories and delivery flags | `$XDG_STATE_HOME/maestro` or `~/.local/state/maestro` |
+| `state.sqlite3` | Reading positions, stars, tags, drafts, selected skill names and paths, model, effort and ordinary permission choices, the ten most recent project directories, delivery flags and experimental task records including pending findings and patches | `$XDG_STATE_HOME/maestro` or `~/.local/state/maestro` |
 
 The index does not store message bodies. Drafts are plain text in the state database, including prompts awaiting acknowledgement. Maestro clears the draft on acceptance. Keep the state directory private (mode `0700`). The agent's original files remain authoritative. To rebuild the index, close Maestro and remove only the index database and its SQLite sidecar files. Leave the state database in place.
 
 ## Current limits
 
-Local discovery covers Maestro's direct Pi, Codex, Claude Code and Antigravity workers, not external terminal processes or workers started by the earlier Rex-based build. Workers started before the multi-agent handshake are not discoverable by this build. They keep running. Saved conversations remain readable by UUID where native transcripts are available. Delegation is not implemented.
+Local discovery covers Maestro's direct Pi, Codex, Claude Code and Antigravity workers, not external terminal processes or workers started by the earlier Rex-based build. Workers started before the multi-agent handshake are not discoverable by this build. They keep running. Saved conversations remain readable by UUID where native transcripts are available. Delegation is restricted to the development path.
 
 Explicit remote discovery uses foreground process and Rex metadata for Pi, Claude Code, Codex, and Antigravity. It may miss wrapped processes that do not report their identity.
 

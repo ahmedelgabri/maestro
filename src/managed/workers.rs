@@ -83,6 +83,7 @@ pub(super) fn for_chat(
             },
             "pending" => Pending,
             "sending" => Unconfirmed,
+            "unconfirmed" => Disconnected,
             "delivered" => match row.get_ref(5)?.as_str()? {
                 "completed" => Complete,
                 "failed" => Failed,

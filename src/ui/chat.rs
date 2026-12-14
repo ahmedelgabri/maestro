@@ -359,6 +359,7 @@ impl Chat {
             | Action::Skills
             | Action::Watch
             | Action::ParentContext
+            | Action::ParentTool(_)
             | Action::TaskResult
             | Action::Decide { .. }
             | Action::Transcript(_)

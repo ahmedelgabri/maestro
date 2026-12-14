@@ -19,6 +19,7 @@ pub(super) struct Request {
     pub review: Review,
     pub replies: Vec<Value>,
     pub expires: Option<Instant>,
+    pub local: Option<std::sync::mpsc::Sender<bool>>,
 }
 
 fn field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
@@ -45,12 +46,21 @@ impl Request {
             },
             replies: Vec::new(),
             expires: None,
+            local: None,
         }
     }
 
     fn option(&mut self, label: &str, reply: Value) {
         self.review.choices.push(label.into());
         self.replies.push(reply);
+    }
+
+    pub fn local(details: String, reply: std::sync::mpsc::Sender<bool>) -> Self {
+        let mut request = Self::new(&json!({"local":Uuid::new_v4().to_string()}), details);
+        request.local = Some(reply);
+        request.option("Decline", Value::Null);
+        request.option("Allow once", Value::Null);
+        request
     }
 
     pub fn pi(event: &Value) -> Option<Self> {
@@ -117,6 +127,7 @@ impl Request {
         event: &Value,
         active: &str,
         previous: Option<&[crate::history::worker::Change]>,
+        registered: Option<&super::parent::Registered>,
     ) -> Option<Self> {
         let id = &event["id"];
         if !id.is_string() && !id.is_i64() {
@@ -125,10 +136,11 @@ impl Request {
         let params = &event["params"];
         let tool = &params["toolCall"];
         let mut request = match (active, tool["kind"].as_str()?) {
-            ("context", "execute") if tool["status"] == "pending" => Self::new(
-                id,
-                "Read Maestro context\nShare this chat's agent, model, effort and delegation availability with Antigravity.".into(),
-            ),
+            ("context" | "delegate" | "collect" | "acknowledge", "execute")
+                if tool["status"] == "pending" =>
+            {
+                Self::new(id, registered?.review(active, &tool["args"]["Arguments"])?)
+            }
             ("command", "execute") => Self::new(id, Self::agy_command(tool)?),
             ("edit", "edit") => {
                 let mut request = Self::new(id, "Change files".into());
@@ -158,7 +170,7 @@ impl Request {
         Some(request)
     }
 
-    pub fn claude(event: &Value) -> Option<Self> {
+    pub fn claude(event: &Value, registered: Option<&super::parent::Registered>) -> Option<Self> {
         let id = field(event, "request_id")?;
         let req = &event["request"];
         let input = &req["input"];
@@ -190,7 +202,11 @@ impl Request {
                 field(input, "file_path")?,
                 patch('+', input["content"].as_str()?)
             ),
-            _ => return None,
+            _ => {
+                let server = registered?;
+                let name = tool.strip_prefix(&format!("mcp__{}__", server.name))?;
+                server.review(name, input)?
+            }
         };
         if let Some(path) = field(req, "blocked_path") {
             details.push_str(&format!("\nBlocked path: {path}"));

@@ -9,7 +9,7 @@ use std::{
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 
-use super::{Action, Status, TIMEOUT, local, receive, send};
+use super::{Action, Status, TIMEOUT, local, receive, send, task::tools};
 use crate::Agent;
 
 // Do not change tool catalogs or system prompts for ordinary chats while
@@ -18,27 +18,59 @@ pub(super) fn enabled() -> bool {
     env::var("MAESTRO_AGENT_TOOLS").is_ok_and(|value| value == "1")
 }
 
+pub(super) struct Registered {
+    pub name: String,
+    pub scope: Option<tools::Scope>,
+}
+
+impl Registered {
+    pub fn review(&self, name: &str, args: &Value) -> Option<String> {
+        if name == "context" && args == &json!({}) {
+            let shared = if self.scope.is_some() {
+                "agent, model, effort and authorized delegation scope including file paths"
+            } else {
+                "agent, model, effort and delegation availability"
+            };
+            return Some(format!(
+                "Read Maestro context\nShare this chat's {shared} with the current agent."
+            ));
+        }
+        self.scope.as_ref()?.describe(name, args)
+    }
+}
+
 pub(super) fn config(agent: Agent, worker: &str) -> Result<(String, Value)> {
     let path = local::socket(agent, worker)?;
     // A fixed server name could merge with a native server's configuration.
     let name = format!("maestro_{}", &worker[..8]);
-    let spec = json!({"command":env::current_exe()?, "args":["agent-tools",path]});
+    let mut args = vec![json!("agent-tools"), json!(path)];
+    if tools::Scope::load().is_some() {
+        args.push(json!("--tasks"));
+    }
+    let spec = json!({"command":env::current_exe()?, "args":args});
     Ok((name, spec))
 }
 
 pub(super) fn pi(command: &mut Command, worker: &str) -> Result<()> {
     // Pi has no per-session MCP config flag. Use its normal shell tool without
     // enabling shell access or modifying the user's agent directory.
+    let mut instruction = String::from(concat!(
+        "If asked about this Maestro chat's agent, model or effort and bash is available, run exactly: ",
+        r#"exec "$MAESTRO_BIN" agent-tools "$MAESTRO_SOCKET" --context"#,
+    ));
+    if tools::Scope::load().is_some() {
+        instruction.push_str(r#"
+For requested delegation, check --context first. Use bash to call each Maestro tool with a single JSON line on stdin using a quoted heredoc, e.g.
+exec "$MAESTRO_BIN" agent-tools "$MAESTRO_SOCKET" --call <<'MAESTRO'
+{"name":"collect","arguments":{"request":"<uuid>"}}
+MAESTRO
+Tools: "#);
+        instruction.push_str(&json!(tools::catalog()).to_string());
+    }
     command
         .env("MAESTRO_BIN", env::current_exe()?)
         .env("MAESTRO_SOCKET", local::socket(Agent::Pi, worker)?)
-        .args([
-            "--append-system-prompt",
-            concat!(
-                "If asked about this Maestro chat's agent, model or effort and bash is available, run exactly: ",
-                r#"exec "$MAESTRO_BIN" agent-tools "$MAESTRO_SOCKET" --context"#,
-            ),
-        ]);
+        .args(["--append-system-prompt", &instruction]);
     Ok(())
 }
 
@@ -69,7 +101,7 @@ pub(super) fn authorize(stream: &UnixStream, agent_pid: u32) -> Result<()> {
     Ok(())
 }
 
-fn context(socket: &Path) -> Result<Value> {
+fn invoke(socket: &Path, params: &Value) -> Result<Value> {
     let agent = nix::unistd::getppid().as_raw();
     ensure!(agent > 1, "Detached tool");
     let stream = UnixStream::connect(socket)?;
@@ -83,16 +115,43 @@ fn context(socket: &Path) -> Result<Value> {
         status.pid == worker && crate::is_conversation_id(&status.id),
         "Invalid worker"
     );
-    send(stream.get_mut(), &Action::ParentContext)?;
-    let accepted: bool = receive(&mut stream)?;
-    ensure!(accepted, "Unverified tool");
-    Ok(json!({"agent":status.agent, "model":status.model, "delegation":"unavailable"}))
+    if params["name"] == "context" {
+        send(stream.get_mut(), &Action::ParentContext)?;
+    } else {
+        stream
+            .get_ref()
+            .set_read_timeout(Some(std::time::Duration::from_secs(220)))?;
+        send(stream.get_mut(), &Action::ParentTool(params.clone()))?;
+    }
+    let response: Value = receive(&mut stream)?;
+    ensure!(response.is_object(), "Unverified tool");
+    Ok(response)
+}
+
+pub(super) fn valid(params: &Value, tasks: bool) -> bool {
+    let Some(fields) = params.as_object() else {
+        return false;
+    };
+    if fields
+        .keys()
+        .any(|key| !matches!(key.as_str(), "name" | "arguments" | "_meta"))
+    {
+        return false;
+    }
+    match params["name"].as_str() {
+        Some("context") => params
+            .get("arguments")
+            .is_none_or(|args| args == &json!({})),
+        Some(name) if tasks => tools::valid(name, &params["arguments"]),
+        _ => false,
+    }
 }
 
 fn reply(
     request: &Value,
     ready: &mut bool,
-    context: impl FnOnce() -> Result<Value>,
+    tasks: bool,
+    call: impl FnOnce() -> Result<Value>,
 ) -> Option<Value> {
     let id = request.get("id")?;
     let error = |code: i32, message: &str| json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}});
@@ -107,25 +166,23 @@ fn reply(
                 "serverInfo":{"name":"maestro","version":env!("CARGO_PKG_VERSION")}})
         }
         "ping" => json!({}),
-        "tools/list" if *ready => json!({"tools":[{
-            "name":"context","description":"Inspect this Maestro chat's selected agent, model, effort and delegation availability.",
-            "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
-            "annotations":{"readOnlyHint":true}
-        }]}),
-        "tools/call" if *ready => {
-            if params["name"] != "context"
-                || params
-                    .get("arguments")
-                    .is_some_and(|args| args != &json!({}))
-                || params
-                    .as_object()?
-                    .keys()
-                    .any(|key| !matches!(key.as_str(), "name" | "arguments" | "_meta"))
-            {
-                return Some(error(-32602, "Expected context with no arguments"));
+        "tools/list" if *ready => {
+            let mut catalog = vec![json!({
+                "name":"context","description":"Inspect this Maestro chat's agent, model, effort and authorized delegation scope before delegating.",
+                "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
+                "annotations":{"readOnlyHint":true}
+            })];
+            if tasks {
+                catalog.extend(tools::catalog());
             }
-            let (text, failed) = match context() {
-                Ok(data) => (data.to_string(), false),
+            json!({"tools":catalog})
+        }
+        "tools/call" if *ready => {
+            if !valid(params, tasks) {
+                return Some(error(-32602, "Invalid Maestro tool or arguments"));
+            }
+            let (text, failed) = match call() {
+                Ok(data) => (data.to_string(), data.get("error").is_some()),
                 Err(_) => ("Cannot verify this Maestro chat.".into(), true),
             };
             json!({"content":[{"type":"text","text":text}],"isError":failed})
@@ -135,15 +192,22 @@ fn reply(
     Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
 }
 
-pub fn serve(socket: &Path, once: bool) -> Result<()> {
+pub fn serve(socket: &Path, once: bool, tasks: bool, call: bool) -> Result<()> {
     let mut out = io::stdout().lock();
     if once {
-        return send(&mut out, &context(socket)?);
+        return send(&mut out, &invoke(socket, &json!({"name":"context"}))?);
+    }
+    if call {
+        let params: Value = receive(&mut io::stdin().lock())?;
+        ensure!(valid(&params, true), "Invalid tool or arguments");
+        return send(&mut out, &invoke(socket, &params)?);
     }
     let mut ready = false;
     for line in io::stdin().lock().lines() {
-        let request = serde_json::from_str(&line?)?;
-        if let Some(response) = reply(&request, &mut ready, || context(socket)) {
+        let request: Value = serde_json::from_str(&line?)?;
+        if let Some(response) = reply(&request, &mut ready, tasks, || {
+            invoke(socket, &request["params"])
+        }) {
             send(&mut out, &response)?;
             out.flush()?;
         }
@@ -173,12 +237,17 @@ mod tests {
         let mut request = json!({"id":4,"jsonrpc":"2.0","method":"tools/call","params":{"name":"context","arguments":{}}});
         let denied = || -> Result<Value> { panic!("unexpected worker access") };
         let reject = |m: &Value, ready: &mut bool| {
-            assert!(reply(m, ready, denied).unwrap().get("error").is_some());
+            assert!(
+                reply(m, ready, false, denied)
+                    .unwrap()
+                    .get("error")
+                    .is_some()
+            );
         };
         reject(&request, &mut ready);
         let init = json!({"id":"init","jsonrpc":"2.0","method":"initialize","params":{"protocolVersion":"2025-06-18"}});
         assert!(
-            reply(&init, &mut ready, denied).unwrap()["result"]["capabilities"]["tools"]
+            reply(&init, &mut ready, false, denied).unwrap()["result"]["capabilities"]["tools"]
                 .is_object()
         );
         let mut other = request.clone();
@@ -186,16 +255,19 @@ mod tests {
         reject(&other, &mut ready);
         other["params"] = json!({"name":"delegate"});
         reject(&other, &mut ready);
-        let response = reply(&request, &mut ready, || anyhow::bail!("private path")).unwrap();
+        let response = reply(&request, &mut ready, false, || {
+            anyhow::bail!("private path")
+        })
+        .unwrap();
         assert_eq!(response["result"]["isError"], true);
         assert!(!response.to_string().contains("private path"));
-        let response = reply(&request, &mut ready, || Ok(json!({"agent":"pi"}))).unwrap();
+        let response = reply(&request, &mut ready, false, || Ok(json!({"agent":"pi"}))).unwrap();
         assert_eq!(response["id"], 4);
         assert_eq!(
             response["result"]["content"][0]["text"],
             r#"{"agent":"pi"}"#
         );
         request.as_object_mut().unwrap().remove("id");
-        assert!(reply(&request, &mut ready, denied).is_none());
+        assert!(reply(&request, &mut ready, false, denied).is_none());
     }
 }

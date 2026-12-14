@@ -28,6 +28,7 @@ pub struct Preview {
 
 #[derive(Default)]
 struct Progress {
+    turn: u64,
     task: Option<super::completion::Turn>,
     version: u64,
     requests: VecDeque<Request>,
@@ -59,6 +60,7 @@ impl Progress {
                     self.requests.clear();
                 }
                 if event["type"] == "agent_start" {
+                    self.turn += 1;
                     self.unsupported = false;
                 }
                 self.started = None;
@@ -126,6 +128,7 @@ impl Progress {
         }
         match event["type"].as_str() {
             Some("command_lifecycle") if event["state"] == "queued" => {
+                self.turn += 1;
                 self.running = true;
                 self.unsupported = false;
                 self.saved += 1;
@@ -198,6 +201,7 @@ impl Progress {
                 self.requests.clear();
                 self.running = event["method"] == "turn/started";
                 if self.running {
+                    self.turn += 1;
                     self.unsupported = false;
                 }
                 self.tools.clear();
@@ -300,7 +304,9 @@ impl Broadcast {
             let mut ids = Vec::new();
             queue.retain(|request| {
                 if item.is_none() || request.item.as_deref() == item {
-                    ids.push(request.native.clone());
+                    if request.local.is_none() {
+                        ids.push(request.native.clone());
+                    }
                     false
                 } else {
                     true
@@ -356,8 +362,25 @@ impl Broadcast {
             if request.ticket != ticket || choice >= request.replies.len() {
                 return None;
             }
-            Some(q.pop_front()?.replies.swap_remove(choice))
+            let mut answer = q.pop_front()?;
+            if let Some(local) = answer.local {
+                local.send(choice == 1).ok()?;
+                return Some(Value::Null);
+            }
+            Some(answer.replies.swap_remove(choice))
         })
+    }
+
+    pub fn ask(&self, details: String) -> bool {
+        let (send, receive) = std::sync::mpsc::channel();
+        let request = Request::local(details, send);
+        let id = request.native.clone();
+        self.enqueue(request);
+        let allowed = receive
+            .recv_timeout(Duration::from_secs(90))
+            .unwrap_or(false);
+        self.withdraw(&id);
+        allowed
     }
 
     pub fn arm_task(&self) -> bool {
@@ -384,6 +407,11 @@ impl Broadcast {
         if state.lock().unwrap().apply(event) {
             changed.notify_all();
         }
+    }
+
+    pub fn active_turn(&self) -> Option<u64> {
+        let progress = self.0.0.lock().unwrap();
+        progress.running.then_some(progress.turn)
     }
 
     pub fn running(&self) -> bool {
@@ -414,6 +442,7 @@ impl Broadcast {
         let (state, changed) = &*self.0;
         let mut current = state.lock().unwrap();
         if running && !current.running {
+            current.turn += 1;
             current.unsupported = false;
         }
         if !running {
@@ -507,11 +536,28 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn local_approval_is_once_only_and_never_sent_to_the_agent() {
+        let live = Broadcast::default();
+        let (send, receive) = std::sync::mpsc::channel();
+        let request = Request::local("Trust this child workspace?".into(), send);
+        let ticket = request.ticket.clone();
+        live.enqueue(request);
+        assert_eq!(live.review(&ticket).unwrap().choices[0], "Decline");
+        assert_eq!(live.answer(&ticket, 1), Some(Value::Null));
+        assert!(receive.recv().unwrap());
+        assert!(live.answer(&ticket, 1).is_none());
+        let (send, receive) = std::sync::mpsc::channel();
+        live.enqueue(Request::local("another".into(), send));
+        assert!(live.cancel_requests(None).is_empty());
+        assert!(receive.recv().is_err());
+    }
+
+    #[test]
     fn permission_tickets_are_private_single_use_and_cannot_answer_a_later_request() {
         let live = Broadcast::default();
         let event = json!({"request_id":"native","request":{"subtype":"can_use_tool","tool_name":"Edit",
             "input":{"file_path":"a.rs","old_string":"red","new_string":"blue","description":"private"}}});
-        let request = Request::claude(&event).unwrap();
+        let request = Request::claude(&event, None).unwrap();
         let first = request.ticket.clone();
         live.enqueue(request);
         let frame = live.0.0.lock().unwrap().preview();
@@ -522,7 +568,7 @@ mod tests {
         }
         let review = live.review(&first).unwrap();
         assert!(review.details.contains("-red\n+blue") && !review.details.contains("private"));
-        let second=Request::claude(&json!({"request_id":"second","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"cargo test"}}})).unwrap();
+        let second=Request::claude(&json!({"request_id":"second","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"cargo test"}}}),None).unwrap();
         let ticket = second.ticket.clone();
         live.enqueue(second);
         assert!(live.answer(&ticket, 1).is_none());
@@ -539,7 +585,7 @@ mod tests {
             "deny"
         );
         assert!(!live.blocked());
-        live.enqueue(Request::claude(&event).unwrap());
+        live.enqueue(Request::claude(&event, None).unwrap());
         live.claude(&json!({"type":"result"}));
         assert!(!live.blocked());
     }

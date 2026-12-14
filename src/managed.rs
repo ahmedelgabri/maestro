@@ -19,10 +19,7 @@ mod skills;
 pub mod workers;
 pub use skills::{invocation, skills};
 
-// Keep delegation unreachable from agents until access limits and result delivery are verified.
-#[cfg(test)]
 mod task;
-#[cfg(test)]
 mod workspace;
 
 pub use live::{Preview, Watch};
@@ -58,6 +55,7 @@ pub enum Action {
     },
     Abort,
     ParentContext,
+    ParentTool(Value),
     TaskResult,
     Watch,
     Review(String),
@@ -489,19 +487,47 @@ impl Rpc {
         }
         match action {
             Action::TaskResult => send(stream.get_mut(), &self.live.completion())?,
-            Action::ParentContext => {
-                let allowed = parent::enabled()
+            Action::ParentContext | Action::ParentTool(_) => {
+                let allowed = !child
+                    && parent::enabled()
                     && status.state != "disconnected"
                     && status.model.is_some()
                     && parent::authorize(stream.get_ref(), self.agent_pid).is_ok();
-                send(stream.get_mut(), &allowed)?;
+                if !allowed {
+                    send(stream.get_mut(), &false)?;
+                } else if let Action::ParentTool(params) = action {
+                    if status.state != "working"
+                        || !parent::valid(&params, true)
+                        || task::tools::Scope::load().is_none()
+                    {
+                        send(stream.get_mut(), &false)?;
+                    } else {
+                        task::tools::serve(
+                            agent,
+                            status,
+                            self.live.clone(),
+                            params,
+                            stream.into_inner(),
+                        );
+                    }
+                } else {
+                    let scope = task::tools::Scope::load()
+                        .map(|s| json!(s))
+                        .unwrap_or(json!("unavailable"));
+                    send(
+                        stream.get_mut(),
+                        &json!({"agent":status.agent, "model":status.model, "delegation":scope}),
+                    )?;
+                }
             }
             Action::Watch => self.live.subscribe(stream.into_inner()),
             Action::Review(ticket) => send(stream.get_mut(), &self.live.review(&ticket))?,
             Action::Decide { ticket, choice } => {
                 let mut stdin = self.stdin.lock().unwrap();
                 let reply = self.live.answer(&ticket, choice);
-                if let Some(value) = &reply {
+                if let Some(value) = &reply
+                    && !value.is_null()
+                {
                     send(&mut *stdin, value)?;
                 }
                 drop(stdin);

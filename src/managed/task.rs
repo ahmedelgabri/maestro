@@ -1,4 +1,5 @@
 mod launch;
+pub(super) mod tools;
 
 use std::path::Path;
 
@@ -10,7 +11,8 @@ use uuid::Uuid;
 use super::{Model, Permission, Status, workspace::Workspace};
 use crate::Agent;
 
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 enum Access {
     Review,
     Edit,

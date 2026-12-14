@@ -212,6 +212,7 @@ impl Chat {
             id,
         ]);
         let plugins = skill_plugins(&mut command, cwd)?;
+        let mut registered = None;
         if let Some(model) = model {
             command.args(["--model", &model.id, "--permission-prompt-tool", "stdio"]);
             if let Some(name) = mode_name(permission) {
@@ -228,7 +229,11 @@ impl Chat {
                 let (name, spec) = super::parent::config(Agent::Claude, id)?;
                 command
                     .arg("--mcp-config")
-                    .arg(json!({"mcpServers":{(name):spec}}).to_string());
+                    .arg(json!({"mcpServers":{(&name):spec}}).to_string());
+                registered = Some(super::parent::Registered {
+                    name,
+                    scope: super::task::tools::Scope::load(),
+                });
             }
         } else {
             command.arg("--no-session-persistence");
@@ -282,7 +287,8 @@ impl Chat {
                 }
                 if event["type"] == "control_request" {
                     if live.running()
-                        && let Some(request) = super::approval::Request::claude(&event)
+                        && let Some(request) =
+                            super::approval::Request::claude(&event, registered.as_ref())
                     {
                         live.enqueue(request);
                     } else if let Some(stdin) = stdin.upgrade() {
