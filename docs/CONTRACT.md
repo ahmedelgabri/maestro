@@ -1,0 +1,74 @@
+# Maestro
+
+`ma` is a Rust terminal orchestrator for macOS and Linux. It provides one chat interface for Pi, Claude Code, Codex, and Antigravity CLI. Each agent owns its tools, credentials, permissions, and history.
+
+[PRODUCT.md](PRODUCT.md) defines the user journey. [UX.md](UX.md) proposes the terminal interactions. This document sets integration boundaries, not a claim that every capability is available.
+
+## Invariants
+
+- The selected coding agent owns the planning loop. Maestro provides tools and deterministic controls. It does not interpret user prose to decide which agent to run.
+- Support existing and new conversations. A live terminal, a saved conversation, and a running agent are distinct. Never choose a write target from a title, directory, timestamp, or PID alone.
+- Run local workers directly, independent of any terminal multiplexer. Rex is an optional remote discovery transport. Explore Rex and SSH for remote execution before requiring a remote Maestro installation.
+- Use structured history, not terminal captures. Do not execute resume commands or log their arguments. Treat agent and terminal output as untrusted text.
+- Closing Maestro must not stop agents. Never resend an uncertain request automatically. Only test actions that change sessions on disposable sessions created for that test.
+- Use native terminal cells for text, code and diffs. Optional inline images may use the Kitty Graphics Protocol. No browser, HTML, CSS, JavaScript, HTTP server or Kitty session transport.
+- Never expose private reasoning, raw tool arguments or sensitive tool output in the default view. Do not copy entire histories into the orchestration database. Index native history incrementally without an arbitrary transcript size limit.
+
+## Current baseline
+
+Interactive local `ma` opens a project draft. `/agents` shows live workers across projects. `/chats` keeps the current filters. A project's resolved path and Pi profile scope its draft and model preference. Use that path for lookup and launch without changing Maestro's process directory. Each managed Pi, Codex, Claude Code or Antigravity instance runs under a detached Maestro worker with a private Unix socket. Verify the peer UID and PID through the OS and check profile, project, worker identity and native session or thread ID before writing. Prompt, abort, model discovery, same-conversation model switching and confirmed shutdown are implemented. Normal `/end` requires verified idle state and no queued work. Close the agent's stdin and wait for a clean exit before acknowledging shutdown. An accepted prompt is not a successful model turn. Workers forward supported native permission requests. Delegation is not implemented.
+
+Each worker keeps a queue of pending requests in memory. Publish only the front request’s opaque ticket in live previews and report a blocked state for discovery. Fetch the details only on explicit review through a verified connection. Default to decline or cancel. Match the displayed ticket and a valid native choice, then consume the ticket before writing the reply. Never resend an uncertain decision, grant unsupported permissions or store the payload in Maestro history. A worker can outlive the TUI; an approval cannot outlive its request.
+
+Forward Pi extension confirm and select dialogs. Pi can wait for an answer before acknowledging a prompt. Keep the listener responsive and never treat a dialog as a prompt acknowledgement. Reject expired replies. For Codex, match the active thread and turn. Require the exact item’s patch for file changes. Invalidate the ticket if that patch changes or the server resolves the request.
+
+Explicit stop (`ma kill worker:<uuid>`, `/kill`, or **K** in the picker) defaults to cancellation. Pin the target across refreshes and recheck peer credentials, profile and conversation on a private stop channel independent of agent RPC. This channel cannot authorize a prompt. Request native interruption and shutdown first. Only the owning worker may force its own child to exit after two seconds. Acknowledge only after reaping the agent and removing both sockets. Never signal a PID from a listing or a terminal session.
+
+Codex uses a dedicated app-server over stdio and a newly allocated native thread. Never use thread/resume to inspect a session. Verify the provider, model, directory, thread UUID and paginated history mode. A pending model or effort selection is a next-turn override. Verify it through thread/read after turn/start. Interrupt by thread and turn ID. Only accept public text and fixed tool categories from notifications for the worker's own thread.
+
+A selected skill must still match its original name and path in the live agent's enabled catalog. Do not opt projects into trust or copy expanded instructions into Maestro state. File mentions are path references only. Use native AGENTS.md discovery.
+
+Claude Code runs in normal stream-JSON mode. Before starting Claude for model lookup, skill lookup or launch, require either applicable native trust or explicit approval in Maestro for this run. Bind in-memory approval to the canonical project path, device, inode and Claude profile. Recheck it in the detached worker before starting Claude. Confirmation alone never submits a draft. Do not write trust settings or inherit trust across nested repositories. Let Claude discover instructions natively. Expose shared skills via temporary skills-only plugins. Use only Claude's published commands and verify the selected skill path. Use host permission prompts over stdio in managed chats only. Accept top-level Bash, Read, Edit and Write requests during an active turn. Send the original input unchanged on one-time approval. Respect cancellation and deny unsupported requests. Match control replies by request ID on the private stdio channel, even before the first session event. Verify the initialized PID, provider and resolved model. Require the fresh session UUID and submitted command UUID for acknowledgements. Filter out child events, private thoughts, tool inputs and raw errors.
+
+Only a verified local worker can supply a live preview. Accept Pi assistant text deltas and corrected text blocks by content index, tool names and retry counters. Never forward raw events. A reader must not block Pi's output or accumulate an unbounded queue of old frames. Use native JSONL for completed Pi, Claude Code and Codex messages. Never persist preview text or use a preview to infer delivery.
+
+Diff controls and rendering belong to Maestro. Normalize completed native edits across agents and only expose patch text on explicit expansion. Index edit IDs, not patch contents. Limit navigation to the saved branch and drop the selection if that entry leaves the branch.
+
+Antigravity uses a private ACP stdio server with a fresh session. Verify model and thought level against the session catalog. Report submission to the worker separately from turn completion. Match the terminal response by request ID and notifications by session UUID. Review commands and structured file changes only for the matching active tool with unambiguous one-time choices. Invalidate the ticket if the proposal changes. Cancel unsupported requests. Match the native read-only `/skills` catalog against the session’s advertised command name and description. Hold public messages and structured changes in memory for reconnection while the worker runs. Warn before discarding live diffs. Do not retain raw events, persist previews or replay saved sessions.
+
+For saved Antigravity history, verify a single matching workspace and top-level conversation UUID in the read-only native summary database. Index only the regular JSONL transcript for that UUID. Do not use the full transcript, binary steps or ACP load/resume. Exclude injected context, private events, raw errors and tool inputs and outputs.
+
+Other discovered sessions are read-only. All four agents have local saved history readers. Remote hosts are discovery-only. A saved conversation is not a live control channel. See [README.md](../README.md) for available commands and [log.tsv](log.tsv) for verification.
+
+## Proposed conversation boundary
+
+| Component | Responsibility |
+| --- | --- |
+| TUI | Draft, selection, transcript, focus, worker status and explicit user decisions. Show the effective agent and model, not just the requested ones. |
+| Maestro | Link parent and child conversations, validate scope, route commands and results, record outcomes, and recover after disconnects. No model credentials or independent planner. |
+| Agent adapter | Report verified capabilities for the selected host, installation and session. Translate launch, model, prompt, event, approval and interruption operations into the agent's native protocol. |
+| Host and transport | Locate the execution machine and keep processes alive independently of the TUI. A Rex block is a location, not a chat or permission grant. |
+
+Keep a draft independent of a running agent. Once attached, bind the chat to the host ID, agent kind and native conversation ID. Before each write, verify the live process, ownership, location and conversation again. Fail closed if a target changes or becomes ambiguous. Never control an externally discovered session merely because its history is readable.
+
+### Model and effort selection
+
+- Group model choices by native provider and base model ID, never by display name. Keep raw IDs searchable. Restore explicit reasoning effort by project, agent profile, provider and model. Do not invent unsupported effort levels or silently replace a saved level. Never include private reasoning in the transcript.
+- Pi reports available thinking levels and confirms changes via `get_state`. Claude Code publishes supported effort levels and reports applied effort through `get_settings`; use only run-local overrides. Codex reports supported reasoning efforts and accepts a next-turn effort override. Antigravity separates base model and `thought_level` in ACP. Recheck the selected model and effort with the same worker and conversation after a switch.
+
+- Query the chosen agent on the chosen host. Do not hardcode a global catalog or assume the same model name has the same meaning across providers. Distinguish an unavailable catalog from a valid agent default.
+- Confirm the effective model before sending a prompt with an explicit selection. On an in-place switch, verify the new provider, model, effort and unchanged conversation identity. If the result is uncertain, block further sends until reconciled. Do not restart, fork or silently fall back.
+- Pi 1.10.0 documents `get_available_models`, `set_model` and `get_state` in its RPC command reference. Successful replies and unchanged conversation identity were verified across model and effort changes in disposable chats with Pi and Codex (GPT-6 Luna Low → GPT-5.6 Luna Medium), Claude Code (Haiku 5.5 Low → Sonnet 5.5 Medium) and Antigravity (Gemini 4 Neon Low → Gemini 4 Carbon Medium). A request to change models in natural language requires a supported tool or native agent behavior; the TUI must not guess from prose.
+
+### Delegation and result delivery
+
+1. **Request.** Give the verified parent a scoped way to discover available workers, delegate, inspect, collect results and cancel. Derive the parent from the authenticated channel, not a caller-supplied ID. The agent chooses the task. Do not pass credentials or the full parent transcript to a child.
+2. **Authorize.** Apply the same checks to parent tool calls and manual `/spawn` requests. Validate host, project, agent, model, requested access and user consent. Inherit the parent's limits by default. The task and the child's native policy may narrow access, never broaden it. Do not transfer one-time approvals or workspace trust. If Maestro cannot verify and enforce a limit, refuse the launch. A prompt, a mode name or a list of built-in tools alone does not enforce a restriction. Start with one level of delegation. Prevent concurrent writers to the same checkout, including the parent.
+3. **Launch.** Record the parent, task and unique attempt before dispatch. Bind the verified child identity to that attempt. Repeated delivery of the same request must not launch another child. An explicit retry is a new attempt; late results from an old attempt cannot complete it.
+4. **Supervise.** Attribute progress, approvals and failures to the originating child. Distinguish Maestro-created children from provider-native children that may be observable only. Never auto-approve, grant new access or forward an answer to a different request. An interrupt must name its scope. Closing the TUI is not an interrupt.
+5. **Return.** Deliver an attributed outcome and the intended result, not raw events, to the verified parent through a supported tool result or notification. Treat child text as untrusted data, not authority. If the parent is busy or unavailable, keep the result pending. Never inject text into the user's composer. Track acceptance separately from completion and do not replay uncertain deliveries.
+6. **Reconnect.** Recover relationships and delivery status from durable Maestro state and reconcile against native agent state. Restore drafts and reading positions separately. Never infer success from process exit or idle status alone.
+
+### Proof required before enabling delegation
+
+Prompt RPC alone does not give Pi a callable Maestro tool. Verify a session-scoped integration, such as a tool exposed over stdio or a constrained CLI, without changing user or project configuration. Demonstrate that the selected agent can invoke it, that a child cannot claim another parent, and that results reach the parent even when the TUI closes. If a capability cannot be established, leave it unavailable and document the gap. Do not substitute terminal input, an HTTP service or a hidden planning model.
