@@ -2,6 +2,7 @@
 # Run after cargo build with pi, rg and Python 3.11+ on PATH. Codex, Claude and agy are tested if installed.
 set -euo pipefail
 
+tests=$(cd "$(dirname "$0")" && pwd -P)
 ma="${CARGO_TARGET_DIR:-target}/debug/ma"
 [[ "$ma" = /* ]] || ma="$PWD/$ma"
 pi=$(command -v pi)
@@ -615,5 +616,8 @@ finally:
     os.close(master)
     os.close(slave)
 PY
+if [[ ${MAESTRO_AGENT_TOOLS:-} == 1 ]]; then
+    python3 "$tests/delegate.py" "$ma"
+fi
 [[ ! -e "$root/no-rex.sock" ]]
 [[ ! -e "$XDG_STATE_HOME/maestro/pi-${worker#worker:}.sock" ]]
