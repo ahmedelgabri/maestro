@@ -30,13 +30,14 @@ struct Document {
     executable: bool,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
 pub(super) enum Kind {
     Create,
     Update,
     Delete,
 }
 
+#[derive(serde::Serialize)]
 pub(super) struct Proposal {
     pub kind: Kind,
     pub change: Change,

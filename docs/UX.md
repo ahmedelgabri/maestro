@@ -121,6 +121,6 @@ Use `/permissions` or **Ctrl+P** in a draft or idle chat with Claude Code, Codex
 ## Agreed delegation behavior (not implemented)
 
 - Ask the parent in ordinary language or use `/spawn` to choose an agent, model, effort and task. Both paths show the child in the same conversation and return its result to the parent.
-- Children inherit the parent's limits by default. A child can edit when the task and both agents' permissions allow it. Do not ask for a second approval just because a child can edit. Keep native trust and permission prompts, including stricter rules on the child.
+- Children inherit the parent's native permission mode where supported. A child can edit when the task and both agents' permissions allow it. Do not ask for a second approval just because a child can edit. Keep native trust and permission prompts, including stricter rules on the child.
 - Editing children work on private copies of authorized files. They return proposed changes to the parent, not commits to the user's repository. If the parent's file changed in the meantime, flag the conflict. The parent integrates changes with its own tools and permission checks.
-- Prevent simultaneous writers in the same checkout, including the parent. If Maestro cannot enforce a restriction or prevent a conflict, explain why the task did not start. Never silently broaden access or substitute a different agent.
+- The private copy prevents normal edits from colliding. It does not confine a child to that directory. Use native permissions without adding a separate OS sandbox. Explain unavailable modes and refuse incompatible tasks. Never grant bypass to a child or substitute a different agent.

@@ -1,0 +1,627 @@
+use std::path::Path;
+
+use anyhow::{Context, Result, ensure};
+use rusqlite::{Connection, params};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::{Model, Permission, Status, workspace::Workspace};
+use crate::Agent;
+
+#[derive(PartialEq, Eq)]
+enum Access {
+    Review,
+    Edit,
+}
+
+impl Access {
+    fn inherited(&self, parent: &Status, child: Agent) -> Result<Option<Permission>> {
+        use Permission::*;
+
+        let mode = parent.permissions.as_ref().map(|p| p.current);
+        if parent.agent == Agent::Pi.id() {
+            ensure!(mode.is_none(), "Unexpected Pi permissions");
+        } else {
+            let agent = Agent::LOCAL
+                .iter()
+                .find(|a| a.id() == parent.agent)
+                .context("Unknown parent agent")?;
+            ensure!(
+                mode.is_some_and(|m| m != Native && Permission::choices(*agent).contains(&m)),
+                "Unverified parent permissions"
+            );
+        }
+        ensure!(
+            mode != Some(DontAsk) || (child == Agent::Claude && *self == Self::Edit),
+            "Cannot combine Don't ask with this child mode"
+        );
+        if *self == Self::Review {
+            return Ok(match child {
+                Agent::Pi => None,
+                Agent::Codex => Some(ReadOnly),
+                Agent::Claude | Agent::Antigravity => Some(Plan),
+            });
+        }
+        ensure!(
+            !matches!(mode, Some(Plan | ReadOnly)),
+            "Editing unavailable"
+        );
+
+        // Automatic approvals have different meanings across agents. Transfer
+        // them only within one adapter. Bypass always ends at the parent.
+        if parent.agent == child.id() && mode != Some(Bypass) {
+            return Ok(mode);
+        }
+        Ok(manual_mode(child))
+    }
+}
+
+fn manual_mode(agent: Agent) -> Option<Permission> {
+    match agent {
+        Agent::Pi => None,
+        Agent::Codex => Some(Permission::Workspace),
+        Agent::Claude | Agent::Antigravity => Some(Permission::Default),
+    }
+}
+
+enum Outcome<'a> {
+    Completed(&'a str),
+    Cancelled,
+    Failed,
+}
+
+struct Attempt {
+    id: String,
+    worker: String,
+    agent: Agent,
+    model: Model,
+    access: Access,
+    permission: Option<Permission>,
+    workspace: Workspace,
+}
+
+// Only use a fresh, authenticated local status. Activity changes during a task;
+// a change to the conversation, profile, model or access requires revalidation.
+fn identity(status: &Status) -> Result<String> {
+    ensure!(
+        status.state != "disconnected" && status.model.is_some(),
+        "Unverified task participant"
+    );
+    Ok(serde_json::to_string(&(
+        &status.agent,
+        &status.worker,
+        &status.id,
+        status.pid,
+        &status.cwd,
+        &status.profile,
+        &status.model,
+        &status.permissions,
+    ))?)
+}
+
+impl Attempt {
+    // The request ID is stable across redelivery. Reserve the worker before
+    // spawning it, so a crash cannot turn a repeated request into a second launch.
+    fn begin(
+        db: &Connection,
+        parent: &Status,
+        request: Uuid,
+        agent: Agent,
+        model: &Model,
+        access: Access,
+        authorized_files: &[&str],
+    ) -> Result<Self> {
+        let permission = access.inherited(parent, agent)?;
+        ensure!(
+            db.is_autocommit(),
+            "Task reservation must commit before launch"
+        );
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS attempts (
+                attempt TEXT PRIMARY KEY, task TEXT NOT NULL,
+                parent_worker TEXT NOT NULL, parent TEXT NOT NULL,
+                child_worker TEXT NOT NULL UNIQUE, child TEXT,
+                phase TEXT NOT NULL, result TEXT,
+                UNIQUE (parent_worker, task)
+            )",
+        )?;
+        let id = Uuid::new_v4().to_string();
+        let worker = Uuid::new_v4().to_string();
+        let inserted = db.execute(
+            "INSERT INTO attempts(attempt, task, parent_worker, parent, child_worker, phase)
+             SELECT ?1, ?2, ?3, ?4, ?5, 'reserved'
+             WHERE NOT EXISTS (SELECT 1 FROM attempts WHERE child_worker = ?3)
+             ON CONFLICT(parent_worker, task) DO NOTHING",
+            params![
+                id,
+                request.to_string(),
+                parent.worker,
+                identity(parent)?,
+                worker
+            ],
+        )?;
+        ensure!(inserted == 1, "Duplicate or nested task");
+        let workspace = match Workspace::prepare(Path::new(&parent.cwd), authorized_files) {
+            Ok(workspace) => workspace,
+            Err(error) => {
+                startup_failed(db, &id, agent)?;
+                return Err(error);
+            }
+        };
+        Ok(Self {
+            id,
+            worker,
+            agent,
+            model: model.clone(),
+            access,
+            permission,
+            workspace,
+        })
+    }
+
+    // Start with the child's own configuration. Only request a change that
+    // narrows it, then require a fresh native report before binding.
+    fn restriction(&self, child: &Status) -> Result<Option<Permission>> {
+        use Permission::*;
+
+        ensure!(
+            child.state == "idle"
+                && child.worker == self.worker
+                && child.agent == self.agent.id()
+                && child.model.as_ref().is_some_and(|m| self.model.accepts(m))
+                && Path::new(&child.cwd) == self.workspace.path(),
+            "Unexpected child"
+        );
+        let Some(limit) = self.permission else {
+            ensure!(child.permissions.is_none(), "Unexpected Pi permissions");
+            return Ok(None);
+        };
+        let modes = child
+            .permissions
+            .as_ref()
+            .context("Missing child permissions")?;
+        let current = modes.current;
+        ensure!(
+            Permission::choices(self.agent).contains(&current)
+                && !matches!(current, Native | Bypass),
+            "Unverified child permissions"
+        );
+        if current == limit {
+            return Ok(None);
+        }
+        let required = match (current, limit) {
+            (Plan | ReadOnly, _) => anyhow::bail!("Child does not permit editing"),
+            (DontAsk, Plan) => anyhow::bail!("Cannot combine Don't ask and Plan"),
+            (DontAsk, _) | (Default | Workspace, Auto | AcceptEdits) => return Ok(None),
+            (_, Plan | ReadOnly | DontAsk | Default | Workspace) => limit,
+            // Neither automatic policy is a safe substitute for the other.
+            (Auto | AcceptEdits, Auto | AcceptEdits) => Default,
+            _ => anyhow::bail!("Incompatible child permissions"),
+        };
+        ensure!(
+            modes.choices.contains(&required),
+            "Required child mode unavailable"
+        );
+        Ok(Some(required))
+    }
+
+    fn bind(&self, db: &Connection, child: &Status) -> Result<()> {
+        ensure!(
+            self.restriction(child)?.is_none(),
+            "Child permissions not confirmed"
+        );
+        let updated = db.execute(
+            "UPDATE attempts SET child = ?1, phase = 'running'
+             WHERE attempt = ?2 AND child_worker = ?3 AND phase = 'reserved'",
+            params![identity(child)?, self.id, child.worker],
+        )?;
+        ensure!(updated == 1, "Attempt already bound");
+        Ok(())
+    }
+
+    fn finish(&self, db: &Connection, child: &Status, outcome: Outcome) -> Result<()> {
+        let mut result = json!({
+            "child": {"agent":child.agent,"conversation":child.id,"model":child.model},
+            "attempt":self.id,
+        });
+        match outcome {
+            Outcome::Completed(finding) => {
+                let proposals = self.workspace.proposals()?;
+                ensure!(
+                    self.access == Access::Edit || proposals.is_empty(),
+                    "Review modified files"
+                );
+                result["outcome"] = json!("completed");
+                result["finding"] = json!(crate::plain_lines(finding));
+                result["proposals"] = json!(proposals);
+            }
+            Outcome::Cancelled => result["outcome"] = json!("cancelled"),
+            Outcome::Failed => result["outcome"] = json!("failed"),
+        }
+        let updated = db.execute(
+            "UPDATE attempts SET result = ?1, phase = 'pending'
+             WHERE attempt = ?2 AND child = ?3 AND phase = 'running'",
+            params![result.to_string(), self.id, identity(child)?],
+        )?;
+        ensure!(updated == 1, "Stale child result");
+        Ok(())
+    }
+}
+
+// Use only when no process started or the owning launcher confirmed its exit.
+// A timeout alone cannot establish that the worker stopped.
+fn startup_failed(db: &Connection, attempt: &str, agent: Agent) -> Result<()> {
+    let failure =
+        json!({"attempt":attempt,"agent":agent.id(),"outcome":"failed","stage":"startup"});
+    let updated = db.execute(
+        "UPDATE attempts SET result = ?1, phase = 'pending'
+         WHERE attempt = ?2 AND phase = 'reserved'",
+        params![failure.to_string(), attempt],
+    )?;
+    ensure!(updated == 1, "Attempt no longer awaiting launch");
+    Ok(())
+}
+
+fn collect(db: &Connection, parent: &Status, task: Uuid) -> Result<Value> {
+    // Commit before writing to the parent. A lost connection after this point
+    // is an uncertain delivery, not permission to send another copy.
+    let tx = db.unchecked_transaction()?;
+    let result: String = tx.query_row(
+        "UPDATE attempts SET phase = 'sending'
+         WHERE task = ?1 AND parent_worker = ?2 AND parent = ?3 AND phase = 'pending'
+         RETURNING result",
+        params![task.to_string(), parent.worker, identity(parent)?],
+        |row| row.get(0),
+    )?;
+    let mut result: Value = serde_json::from_str(&result)?;
+    result["task"] = json!(task.to_string());
+    tx.commit()?;
+    Ok(result)
+}
+
+fn acknowledge(db: &Connection, parent: &Status, attempt: &str) -> Result<()> {
+    let updated = db.execute(
+        "UPDATE attempts SET phase = 'delivered', result = NULL
+         WHERE attempt = ?1 AND parent = ?2 AND phase = 'sending'",
+        params![attempt, identity(parent)?],
+    )?;
+    ensure!(updated == 1, "No matching delivery");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::managed::Permissions;
+    use std::{fs, path::Path};
+
+    fn worker(agent: Agent, cwd: &Path) -> Status {
+        Status {
+            agent: agent.id().into(),
+            worker: Uuid::new_v4().to_string(),
+            id: Uuid::new_v4().to_string(),
+            state: "idle".into(),
+            model: Some(Model {
+                provider: "isolated".into(),
+                id: "offline".into(),
+                effort: None,
+            }),
+            permissions: match agent {
+                Agent::Pi => None,
+                Agent::Codex => Some(Permissions::live(agent, Permission::Workspace)),
+                _ => Some(Permissions::live(agent, Permission::Default)),
+            },
+            pid: std::process::id(),
+            cwd: cwd.to_str().unwrap().into(),
+            profile: [None, None, None],
+        }
+    }
+
+    #[test]
+    fn only_the_original_parent_can_collect_once_after_reopening() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let project = root.path().join("project");
+        fs::create_dir(&project)?;
+        let file = project.join("example");
+        let path = root.path().join("state.sqlite3");
+        for agent in Agent::LOCAL {
+            fs::write(&file, "pending\n")?;
+            let mut parent = worker(agent, &project);
+            let request = Uuid::new_v4();
+            let open = |db: &Connection, parent: &Status| {
+                Attempt::begin(
+                    db,
+                    parent,
+                    request,
+                    agent,
+                    parent.model.as_ref().unwrap(),
+                    Access::Edit,
+                    &["example"],
+                )
+            };
+            let db = Connection::open(&path)?;
+            let attempt = open(&db, &parent)?;
+            let other = Connection::open(&path)?;
+            assert!(open(&other, &parent).is_err());
+            let mut child = worker(agent, attempt.workspace.path());
+            assert!(attempt.bind(&db, &child).is_err());
+            child.worker = attempt.worker.clone();
+            attempt.bind(&db, &child)?;
+            assert!(attempt.bind(&other, &child).is_err());
+            assert!(open(&other, &child).is_err());
+            let id = child.id.clone();
+            child.id = Uuid::new_v4().to_string();
+            assert!(attempt.finish(&db, &child, Outcome::Failed).is_err());
+            child.id = id;
+            fs::write(attempt.workspace.path().join("example"), "proposal\n")?;
+            fs::write(&file, "parent changed\n")?;
+            attempt.finish(&db, &child, Outcome::Completed("finding"))?;
+            assert!(attempt.finish(&other, &child, Outcome::Failed).is_err());
+            let key = attempt.id.clone();
+            drop((db, other, attempt));
+            let db = Connection::open(&path)?;
+            let original = parent.id.clone();
+            parent.id = Uuid::new_v4().to_string();
+            assert!(collect(&db, &parent, request).is_err());
+            parent.id = original;
+            parent.profile[0] = Some("different-home".into());
+            assert!(collect(&db, &parent, request).is_err());
+            parent.profile[0] = None;
+            let result = collect(&db, &parent, request)?;
+            assert_eq!(result["child"]["conversation"], child.id);
+            assert_eq!(result["task"], request.to_string());
+            assert_eq!(result["attempt"], key);
+            assert_eq!(result["finding"], "finding");
+            assert_eq!(result["proposals"][0]["conflict"], true);
+            assert!(
+                result["proposals"][0]["change"]["patch"]
+                    .as_str()
+                    .unwrap()
+                    .contains("-pending\n+proposal")
+            );
+            assert_eq!(fs::read_to_string(&file)?, "parent changed\n");
+            drop(db);
+            let db = Connection::open(&path)?;
+            assert!(collect(&db, &parent, request).is_err());
+            assert!(acknowledge(&db, &child, &key).is_err());
+            acknowledge(&db, &parent, &key)?;
+            assert!(collect(&db, &parent, request).is_err());
+            assert!(open(&db, &parent).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn reviews_narrow_permissions_and_automatic_approval_stays_with_its_agent() -> Result<()> {
+        use Permission::*;
+        let root = tempfile::tempdir()?;
+        let mut parent = worker(Agent::Claude, root.path());
+        parent.permissions = Some(Permissions::live(Agent::Claude, Auto));
+        assert_eq!(
+            Access::Review.inherited(&parent, Agent::Claude)?,
+            Some(Plan)
+        );
+        assert_eq!(
+            Access::Review.inherited(&parent, Agent::Codex)?,
+            Some(ReadOnly)
+        );
+        assert_eq!(
+            Access::Review.inherited(&parent, Agent::Antigravity)?,
+            Some(Plan)
+        );
+        assert_eq!(Access::Review.inherited(&parent, Agent::Pi)?, None);
+        assert_eq!(Access::Edit.inherited(&parent, Agent::Claude)?, Some(Auto));
+        assert_eq!(
+            Access::Edit.inherited(&parent, Agent::Antigravity)?,
+            Some(Default)
+        );
+        assert_eq!(
+            Access::Edit.inherited(&parent, Agent::Codex)?,
+            Some(Workspace)
+        );
+        parent.permissions = Some(Permissions::live(Agent::Claude, Bypass));
+        assert_eq!(
+            Access::Edit.inherited(&parent, Agent::Claude)?,
+            Some(Default)
+        );
+        parent.permissions = Some(Permissions::live(Agent::Claude, DontAsk));
+        assert!(Access::Edit.inherited(&parent, Agent::Codex).is_err());
+        assert_eq!(
+            Access::Edit.inherited(&parent, Agent::Claude)?,
+            Some(DontAsk)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn editing_cannot_turn_a_read_only_child_into_a_writer() -> Result<()> {
+        use Permission::*;
+        let root = tempfile::tempdir()?;
+        let db = Connection::open_in_memory()?;
+        let parent = worker(Agent::Pi, root.path());
+        let attempt = Attempt::begin(
+            &db,
+            &parent,
+            Uuid::new_v4(),
+            Agent::Codex,
+            parent.model.as_ref().unwrap(),
+            Access::Edit,
+            &[],
+        )?;
+        let mut child = worker(Agent::Codex, attempt.workspace.path());
+        child.worker = attempt.worker.clone();
+        child.permissions = Some(Permissions::live(Agent::Codex, ReadOnly));
+        assert!(attempt.restriction(&child).is_err());
+        assert!(attempt.bind(&db, &child).is_err());
+        child.permissions = Some(Permissions::live(Agent::Codex, Auto));
+        assert_eq!(attempt.restriction(&child)?, Some(Workspace));
+        assert!(attempt.bind(&db, &child).is_err());
+        child.permissions = Some(Permissions::live(Agent::Codex, Workspace));
+        attempt.bind(&db, &child)
+    }
+
+    #[test]
+    fn permission_changes_cannot_expand_a_task_or_redirect_its_result() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        let root = tempfile::tempdir()?;
+        let mut parent = worker(Agent::Codex, root.path());
+        let request = Uuid::new_v4();
+        let start = |parent: &Status| {
+            Attempt::begin(
+                &db,
+                parent,
+                request,
+                Agent::Claude,
+                parent.model.as_ref().unwrap(),
+                Access::Edit,
+                &["example"],
+            )
+        };
+        for mode in [Permission::ReadOnly, Permission::Unconfirmed] {
+            parent.permissions = Some(Permissions::live(Agent::Codex, mode));
+            assert!(start(&parent).is_err());
+        }
+        parent.permissions = Some(Permissions::live(Agent::Codex, Permission::Workspace));
+        let attempt = start(&parent)?;
+        let mut child = worker(Agent::Claude, attempt.workspace.path());
+        child.worker = attempt.worker.clone();
+        let initial = child.permissions.take();
+        assert!(attempt.bind(&db, &child).is_err());
+        for mode in [
+            Permission::Plan,
+            Permission::Bypass,
+            Permission::AcceptEdits,
+            Permission::Auto,
+        ] {
+            child.permissions = Some(Permissions::live(Agent::Claude, mode));
+            assert!(attempt.bind(&db, &child).is_err());
+        }
+        child.permissions = initial;
+        attempt.bind(&db, &child)?;
+        child.permissions = Some(Permissions::live(Agent::Claude, Permission::AcceptEdits));
+        assert!(
+            attempt
+                .finish(&db, &child, Outcome::Completed("wrong mode"))
+                .is_err()
+        );
+        child.permissions = Some(Permissions::live(Agent::Claude, Permission::Default));
+        attempt.finish(&db, &child, Outcome::Completed("verified"))?;
+        parent.permissions = Some(Permissions::live(Agent::Codex, Permission::ReadOnly));
+        assert!(collect(&db, &parent, request).is_err());
+        parent.permissions = Some(Permissions::live(Agent::Codex, Permission::Workspace));
+        assert_eq!(collect(&db, &parent, request)?["finding"], "verified");
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_commit_does_not_expose_a_result_for_delivery() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("attempts.sqlite3");
+        let parent = worker(Agent::Pi, root.path());
+        let db = Connection::open(&path)?;
+        db.busy_timeout(std::time::Duration::ZERO)?;
+        let request = Uuid::new_v4();
+        let attempt = Attempt::begin(
+            &db,
+            &parent,
+            request,
+            Agent::Pi,
+            parent.model.as_ref().unwrap(),
+            Access::Review,
+            &[],
+        )?;
+        let mut child = worker(Agent::Pi, attempt.workspace.path());
+        child.worker = attempt.worker.clone();
+        attempt.bind(&db, &child)?;
+        assert!(startup_failed(&db, &attempt.id, Agent::Pi).is_err());
+        attempt.finish(&db, &child, Outcome::Cancelled)?;
+        assert!(
+            attempt
+                .finish(&db, &child, Outcome::Completed("late"))
+                .is_err()
+        );
+        let reader = Connection::open(&path)?;
+        reader.execute_batch("BEGIN; SELECT * FROM attempts;")?;
+        assert!(collect(&db, &parent, request).is_err());
+        reader.execute_batch("COMMIT;")?;
+        assert_eq!(collect(&db, &parent, request)?["outcome"], "cancelled");
+        Ok(())
+    }
+
+    #[test]
+    fn failed_preparation_leaves_no_launchable_reservation() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        let root = tempfile::tempdir()?;
+        let parent = worker(Agent::Pi, root.path());
+        let request = Uuid::new_v4();
+        let begin = |path| {
+            Attempt::begin(
+                &db,
+                &parent,
+                request,
+                Agent::Pi,
+                parent.model.as_ref().unwrap(),
+                Access::Review,
+                &[path],
+            )
+        };
+        assert!(begin("../private").is_err());
+        assert!(begin("example").is_err());
+        let result = collect(&db, &parent, request)?;
+        assert_eq!(result["outcome"], "failed");
+        assert!(result.get("child").is_none());
+        assert!(!result.to_string().contains("private"));
+        assert_eq!(result["stage"], "startup");
+        Ok(())
+    }
+
+    #[test]
+    fn review_never_returns_changes_or_accepts_a_different_worker() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        let root = tempfile::tempdir()?;
+        let parent = worker(Agent::Pi, root.path());
+        let request = Uuid::new_v4();
+        let attempt = Attempt::begin(
+            &db,
+            &parent,
+            request,
+            Agent::Claude,
+            parent.model.as_ref().unwrap(),
+            Access::Review,
+            &["example"],
+        )?;
+        let mut child = worker(Agent::Claude, root.path());
+        child.worker = attempt.worker.clone();
+        child.permissions = Some(Permissions::live(Agent::Claude, Permission::Plan));
+        child.model.as_mut().unwrap().effort = Some("medium".into());
+        assert!(attempt.bind(&db, &child).is_err());
+        child.cwd = attempt.workspace.path().to_str().unwrap().into();
+        child.permissions = Some(Permissions::live(Agent::Claude, Permission::Default));
+        assert_eq!(attempt.restriction(&child)?, Some(Permission::Plan));
+        assert!(attempt.bind(&db, &child).is_err());
+        child.permissions = Some(Permissions::live(Agent::Claude, Permission::Plan));
+        attempt.bind(&db, &child)?;
+        child.model.as_mut().unwrap().effort = Some("high".into());
+        assert!(attempt.finish(&db, &child, Outcome::Failed).is_err());
+        child.model.as_mut().unwrap().effort = Some("medium".into());
+        child.pid += 1;
+        assert!(
+            attempt
+                .finish(&db, &child, Outcome::Completed("stale"))
+                .is_err()
+        );
+        child.pid -= 1;
+        fs::write(attempt.workspace.path().join("example"), "unexpected")?;
+        assert!(
+            attempt
+                .finish(&db, &child, Outcome::Completed("unsafe"))
+                .is_err()
+        );
+        attempt.finish(&db, &child, Outcome::Failed)?;
+        let result = collect(&db, &parent, request)?;
+        assert_eq!(result["outcome"], "failed");
+        assert!(result.get("proposals").is_none());
+        assert!(result.get("finding").is_none());
+        Ok(())
+    }
+}
