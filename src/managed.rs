@@ -4,6 +4,7 @@ mod approval;
 pub use approval::Review;
 mod claude;
 mod codex;
+mod completion;
 pub use claude::{ClaudeWorkspace, serve as serve_claude};
 mod live;
 pub use codex::serve as serve_codex;
@@ -57,6 +58,7 @@ pub enum Action {
     },
     Abort,
     ParentContext,
+    TaskResult,
     Watch,
     Review(String),
     Transcript(usize),
@@ -471,19 +473,22 @@ impl Rpc {
         let action: Action = receive(&mut stream)?;
         // A task remains visible for inspection and one-time approvals. A second
         // client must not reconfigure it or submit another prompt via /agents.
-        if env::var("MAESTRO_TASK_WORKER").as_deref() == Ok(worker)
-            && matches!(
-                action,
-                Action::Prompt { .. } | Action::SetModel(_) | Action::SetPermission(_)
-            )
+        let child = env::var("MAESTRO_TASK_WORKER").as_deref() == Ok(worker);
+        if matches!(action, Action::TaskResult)
+            || child
+                && matches!(
+                    action,
+                    Action::Prompt { .. } | Action::SetModel(_) | Action::SetPermission(_)
+                )
         {
             let owner = nix::unistd::getppid().as_raw();
-            if owner <= 1 || local::peer_pid(stream.get_ref())? != owner as u32 {
+            if !child || owner <= 1 || local::peer_pid(stream.get_ref())? != owner as u32 {
                 send(stream.get_mut(), &false)?;
                 return Ok(None);
             }
         }
         match action {
+            Action::TaskResult => send(stream.get_mut(), &self.live.completion())?,
             Action::ParentContext => {
                 let allowed = parent::enabled()
                     && status.state != "disconnected"
@@ -529,6 +534,9 @@ impl Rpc {
             }
             Action::End | Action::SetModel(_) | Action::Prompt { .. } if self.live.blocked() => {
                 send(stream.get_mut(), &false)?;
+            }
+            Action::Prompt { .. } if child && !self.live.arm_task() => {
+                send(stream.get_mut(), &false)?
             }
             _ => return Ok(Some((stream, action))),
         }

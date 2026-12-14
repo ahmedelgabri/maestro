@@ -327,6 +327,7 @@ impl State {
     }
 
     fn complete(&mut self, live: &Broadcast, event: &Value) {
+        live.complete_antigravity(event, &self.text);
         self.flush();
         self.failed = !matches!(
             event["result"]["stopReason"].as_str(),

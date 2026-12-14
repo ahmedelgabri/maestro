@@ -186,6 +186,16 @@ impl Bound {
         managed::submit(&self.target, action)
     }
 
+    pub(super) fn completion(&self) -> Result<Option<managed::completion::Completion>> {
+        let (live, mut stream) = local::verified(&self.target)?;
+        ensure!(
+            live.model == self.target.model && live.permissions == self.target.permissions,
+            "Child configuration changed"
+        );
+        managed::send(stream.get_mut(), &Action::TaskResult)?;
+        managed::receive(&mut stream)
+    }
+
     pub(super) fn finish(mut self, db: &Connection, outcome: Outcome) -> Result<()> {
         let status = current(&self.target);
         self.attempt.shutdown(self.worker, Some(&self.target))?;

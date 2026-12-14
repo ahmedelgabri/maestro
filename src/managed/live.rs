@@ -28,6 +28,7 @@ pub struct Preview {
 
 #[derive(Default)]
 struct Progress {
+    task: Option<super::completion::Turn>,
     version: u64,
     requests: VecDeque<Request>,
     unsupported: bool,
@@ -41,6 +42,9 @@ struct Progress {
 
 impl Progress {
     fn apply(&mut self, event: &Value) -> bool {
+        if let Some(task) = &mut self.task {
+            task.pi(event);
+        }
         match event["type"].as_str() {
             Some("response")
                 if event["command"] == "prompt"
@@ -117,6 +121,9 @@ impl Progress {
     }
 
     fn claude(&mut self, event: &Value) -> bool {
+        if let Some(task) = &mut self.task {
+            task.claude(event);
+        }
         match event["type"].as_str() {
             Some("command_lifecycle") if event["state"] == "queued" => {
                 self.running = true;
@@ -182,6 +189,9 @@ impl Progress {
     }
 
     fn codex(&mut self, event: &Value) -> bool {
+        if let Some(task) = &mut self.task {
+            task.codex(event);
+        }
         let params = &event["params"];
         match event["method"].as_str() {
             Some("turn/started" | "turn/completed") => {
@@ -348,6 +358,25 @@ impl Broadcast {
             }
             Some(q.pop_front()?.replies.swap_remove(choice))
         })
+    }
+
+    pub fn arm_task(&self) -> bool {
+        let mut progress = self.0.0.lock().unwrap();
+        if progress.task.is_some() {
+            return false;
+        }
+        progress.task = Some(Default::default());
+        true
+    }
+
+    pub fn completion(&self) -> Option<super::completion::Completion> {
+        self.0.0.lock().unwrap().task.as_ref()?.result.clone()
+    }
+
+    pub fn complete_antigravity(&self, event: &Value, text: &str) {
+        if let Some(task) = &mut self.0.0.lock().unwrap().task {
+            task.antigravity(event, text);
+        }
     }
 
     pub fn update(&self, event: &Value) {

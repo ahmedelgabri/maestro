@@ -298,11 +298,15 @@ fn run_child(parent: &Session, agent: Agent, binary: &Path) -> Result<()> {
         );
         let deadline = Instant::now() + Duration::from_secs(8);
         loop {
-            let state = current(&child.target)?.state;
-            if state == "error" {
+            if let Some(result) = child.completion()? {
+                ensure!(
+                    result == managed::completion::Completion::Failed,
+                    "Unexpected terminal outcome"
+                );
                 return Ok(Outcome::Failed);
             }
             if Instant::now() >= deadline {
+                let state = current(&child.target)?.state;
                 ensure!(state == "working", "Unexpected offline state {state}");
                 return Ok(Outcome::Cancelled);
             }
