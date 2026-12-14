@@ -118,6 +118,7 @@ struct Session {
     location: String,
     managed_pid: Option<u32>,
     model: Option<managed::Model>,
+    permissions: Option<managed::Permissions>,
     agent: Agent,
     group: String,
     cwd: String,

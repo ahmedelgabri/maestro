@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::skills::{self, Skill};
-use super::{Action, Model, Rpc, live::Broadcast, local, send};
+use super::{Action, Model, Permission, Permissions, Rpc, live::Broadcast, local, send};
 use crate::Agent;
 use tempfile::TempDir;
 
@@ -157,8 +157,29 @@ fn saved_trust(cwd: &Path) -> Result<bool> {
     Ok(false)
 }
 
+fn mode_name(mode: Permission) -> Option<&'static str> {
+    match mode {
+        Permission::Default => Some("default"),
+        Permission::Plan => Some("plan"),
+        Permission::AcceptEdits => Some("acceptEdits"),
+        Permission::Auto => Some("auto"),
+        Permission::DontAsk => Some("dontAsk"),
+        Permission::Bypass => Some("bypassPermissions"),
+        _ => None,
+    }
+}
+
+fn reported_mode(value: &Value) -> Permission {
+    Permission::choices(Agent::Claude)
+        .iter()
+        .copied()
+        .find(|&mode| mode_name(mode).is_some_and(|name| value == name))
+        .unwrap_or(Permission::Unconfirmed)
+}
+
 struct Chat {
     rpc: Rpc,
+    mode_updates: mpsc::Receiver<Permission>,
     id: String,
     models: Vec<Model>,
     plugins: TempDir,
@@ -172,6 +193,7 @@ impl Chat {
         id: &str,
         model: Option<&Model>,
         approval: Option<&ClaudeWorkspace>,
+        permission: Permission,
     ) -> Result<(Self, Child, thread::JoinHandle<Result<bool>>)> {
         ClaudeWorkspace::authorize(cwd, approval)?;
         let mut command = Command::new("claude");
@@ -192,6 +214,16 @@ impl Chat {
         let plugins = skill_plugins(&mut command, cwd)?;
         if let Some(model) = model {
             command.args(["--model", &model.id, "--permission-prompt-tool", "stdio"]);
+            if let Some(name) = mode_name(permission) {
+                command.args([
+                    "--permission-mode",
+                    if permission == Permission::Default {
+                        "manual"
+                    } else {
+                        name
+                    },
+                ]);
+            }
             if super::parent::enabled() {
                 let (name, spec) = super::parent::config(Agent::Claude, id)?;
                 command
@@ -209,7 +241,9 @@ impl Chat {
             .context("Cannot start Claude Code")?;
         let (tx, responses) = mpsc::channel();
         let live = Broadcast::default();
+        let (mode_tx, mode_updates) = mpsc::channel();
         let rpc = Rpc {
+            permissions: None,
             agent_pid: child.id(),
             stdin: Arc::new(Mutex::new(child.stdin.take().unwrap())),
             responses,
@@ -218,6 +252,7 @@ impl Chat {
         };
         let mut chat = Self {
             rpc,
+            mode_updates,
             id: id.into(),
             models: Vec::new(),
             commands: Value::Null,
@@ -270,6 +305,13 @@ impl Chat {
                 if !event["parent_tool_use_id"].is_null() {
                     continue;
                 }
+                if event["type"] == "system"
+                    && let Some(value) = event
+                        .get("permissionMode")
+                        .or_else(|| event.get("permission_mode"))
+                {
+                    let _ = mode_tx.send(reported_mode(value));
+                }
                 live.claude(&event);
                 match event["type"].as_str() {
                     Some("command_lifecycle") if event["state"] == "queued" => {
@@ -294,6 +336,14 @@ impl Chat {
             initialized["pid"] == child.id() && initialized["session_state"] == "idle",
             "Unverified Claude Code process"
         );
+        if model.is_some() {
+            let actual = reported_mode(&initialized["current_permission_mode"]);
+            ensure!(
+                permission.accepts(actual),
+                "Claude Code permissions changed"
+            );
+            chat.rpc.permissions = Some(Permissions::live(Agent::Claude, actual));
+        }
         chat.commands = initialized["commands"].take();
         let (_, current) = chat.state()?;
         for entry in initialized["models"]
@@ -347,6 +397,9 @@ impl Chat {
 
     fn state(&mut self) -> Result<(&'static str, Model)> {
         let (settings, failed) = self.control(json!({"subtype":"get_settings"}))?;
+        if let Some(mode) = self.mode_updates.try_iter().last() {
+            self.rpc.permissions = Some(Permissions::live(Agent::Claude, mode));
+        }
         let applied = &settings["applied"];
         let model = Model {
             provider: applied["apiProvider"]
@@ -382,9 +435,11 @@ impl Chat {
         else {
             return Ok(None);
         };
+        let shown = self.rpc.permissions.clone();
         let (state, current) = self.state()?;
         let cwd = env::current_dir()?;
         let accepted = match action {
+            _ if action.checks_permissions() && self.rpc.permissions != shown => false,
             Action::Skills => {
                 send(
                     stream.get_mut(),
@@ -397,6 +452,20 @@ impl Chat {
                 return Ok(None);
             }
             Action::End if state != "working" => return Ok(Some(stream.into_inner())),
+            Action::SetPermission(next) if super::can_prompt(state) => {
+                let mode = mode_name(next).context("Unsupported Claude Code mode")?;
+                let permissions = self
+                    .rpc
+                    .permissions
+                    .as_mut()
+                    .context("Missing permissions")?;
+                permissions.current = Permission::Unconfirmed;
+                let (reply, _) =
+                    self.control(json!({"subtype":"set_permission_mode","mode":mode}))?;
+                let actual = reported_mode(&reply["mode"]);
+                self.rpc.permissions = Some(Permissions::live(Agent::Claude, actual));
+                actual == next
+            }
             Action::SetModel(model)
                 if state != "working" && self.models.iter().any(|m| model.accepts(m)) =>
             {
@@ -448,7 +517,13 @@ impl Chat {
 }
 
 fn lookup(cwd: &str, approval: Option<&ClaudeWorkspace>) -> Result<(Vec<Model>, Vec<Skill>)> {
-    let (chat, mut child, _) = Chat::start(cwd, &Uuid::new_v4().to_string(), None, approval)?;
+    let (chat, mut child, _) = Chat::start(
+        cwd,
+        &Uuid::new_v4().to_string(),
+        None,
+        approval,
+        Permission::Native,
+    )?;
     let choices = (
         chat.models,
         catalog(&chat.commands, &chat.plugins, Path::new(cwd)),
@@ -470,12 +545,14 @@ pub fn serve(id: &str, model: Model) -> Result<()> {
     nix::unistd::setsid()?;
     local::socket(Agent::Claude, id)?;
     let cwd = env::current_dir()?;
+    let permission = Permission::receive(Agent::Claude)?;
     let approval: ClaudeWorkspace = super::receive(&mut std::io::stdin().lock())?;
     let (mut chat, child, reader) = Chat::start(
         cwd.to_str().context("Invalid project")?,
         id,
         Some(&model),
         Some(&approval),
+        permission,
     )?;
     super::supervise(
         child,

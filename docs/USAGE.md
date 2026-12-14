@@ -34,11 +34,27 @@ Press **Ctrl+P** with a draft open, or type **/** in an empty composer. Commands
 | `/agent` | Choose an agent for a new chat. Antigravity is experimental. |
 | `/model` | Choose a model for the draft or switch models in an idle chat. Each provider and model appears once, regardless of effort. |
 | `/effort` | Choose the reasoning effort for the selected model. The change applies to the next prompt, not a running turn. |
+| `/permissions` | Choose native permissions in a draft or idle chat with Claude Code, Codex or Antigravity. |
 | `/agents` | Show all live local workers across projects for the current agent profiles, clearing filters. |
 | `/chats` | Browse live conversations with the current filters. On wide terminals the list can appear beside the open chat. **Esc** or **→** returns without switching. |
 | `/new` | Leave the conversation running and return to the project's new-chat draft. Unsent drafts are preserved. |
 | `/end` | Close an idle managed chat after confirmation. Antigravity’s live diffs end with the worker. |
 | `/kill` | Interrupt and stop the current local worker after confirmation. Force the agent to exit if needed. |
+
+### Permissions
+
+Type `/permissions` in an empty composer or use **Ctrl+P** with a draft open. Search by mode name, select with the arrows and press **Enter**. **Esc** cancels. The header shows the selected mode in a draft and the worker's reported mode in a chat. A change does not send the draft. It does not change other running chats or edit the agent's configuration.
+
+Maestro saves ordinary choices per project and agent profile. Choose **Agent settings** in a draft to stop overriding the native configuration. If the agent cannot confirm your selection, check `/permissions` before sending again. A mode name is not a guarantee of filesystem isolation.
+
+| Agent | Choices |
+| --- | --- |
+| Claude Code | Manual, Plan, Accept edits, Auto and Don't ask. **Don't ask** denies actions that would require approval. Bypass must be selected before launch. |
+| Codex | Read-only, Workspace write, Auto review and Bypass permissions. **Auto review** uses workspace write with Codex's automatic reviewer. **Bypass permissions** disables approvals and the sandbox. |
+| Antigravity | Default, Plan and Accept edits. Select **Auto** in an idle chat if the session offers it. Maestro remembers that choice for future drafts and checks it again at launch. |
+| Pi | No `/permissions` command or mode indicator. **Ctrl+G** still opens native extension requests. |
+
+**Bypass permissions** requires a separate confirmation with **Cancel** selected. It applies only to the selected chat. Quitting Maestro leaves that worker running with the same permissions. Starting another chat restores the previous ordinary choice.
 
 ### Model and effort
 
@@ -163,7 +179,7 @@ Maestro indexes native JSONL history for all four agents when you open a saved c
 | SQLite file | Contents | Default directory |
 | --- | --- | --- |
 | `index.sqlite3` | Rebuildable session metadata, entry IDs, parent links, byte ranges, edit IDs and branch positions | `$XDG_CACHE_HOME/maestro` or `~/.cache/maestro` |
-| `state.sqlite3` | Reading positions, stars, tags, drafts, selected skill names and paths, model and effort choices, the ten most recent project directories and delivery flags | `$XDG_STATE_HOME/maestro` or `~/.local/state/maestro` |
+| `state.sqlite3` | Reading positions, stars, tags, drafts, selected skill names and paths, model, effort and ordinary permission choices, the ten most recent project directories and delivery flags | `$XDG_STATE_HOME/maestro` or `~/.local/state/maestro` |
 
 The index does not store message bodies. Drafts are plain text in the state database, including prompts awaiting acknowledgement. Maestro clears the draft on acceptance. Keep the state directory private (mode `0700`). The agent's original files remain authoritative. To rebuild the index, close Maestro and remove only the index database and its SQLite sidecar files. Leave the state database in place.
 

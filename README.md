@@ -23,6 +23,8 @@ Maestro opens a draft in the current directory. Use `/project` to work somewhere
 3. Press **Ctrl+G** when an agent needs approval. **Esc** leaves the request pending. Agents may also run tools without prompting if their own permissions allow it.
 4. After an edit, press **Esc** then **d** to inspect the recorded diff. Use **[** and **]** to move between edits and **i** to return to the composer.
 
+Use `/permissions` with Claude Code, Codex or Antigravity to set the agent's permission mode. Maestro remembers ordinary choices for this project and agent profile. **Bypass permissions** requires confirmation and applies to one chat only. Pi has no native mode picker.
+
 Press **Ctrl+P** to open the command picker without clearing your draft. Type `$` in an empty composer to pick a skill, or `@` to insert a project-relative file path. Maestro inserts the path, not the file contents.
 
 ## Leave and return

@@ -12,7 +12,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
 use super::{
-    Action, Model, Rpc,
+    Action, Model, Permission, Permissions, Rpc,
     live::Broadcast,
     local, send,
     skills::{self, Skill},
@@ -74,8 +74,65 @@ impl Approvals {
     }
 }
 
+fn permissions(settings: &Value) -> Permission {
+    let policy = settings
+        .get("sandboxPolicy")
+        .unwrap_or(&settings["sandbox"]);
+    let review = settings["approvalsReviewer"].as_str();
+    let approval = settings["approvalPolicy"].as_str();
+    match (policy["type"].as_str(), approval, review) {
+        (Some("dangerFullAccess"), Some("never"), _) => Permission::Bypass,
+        (Some("dangerFullAccess"), _, _) | (None, _, _) => Permission::Unconfirmed,
+        (Some("readOnly"), Some("on-request"), Some("user"))
+            if policy["networkAccess"] == false =>
+        {
+            Permission::ReadOnly
+        }
+        (Some("workspaceWrite"), Some("on-request"), Some(reviewer))
+            if policy["networkAccess"] == false
+                && policy["writableRoots"]
+                    .as_array()
+                    .is_some_and(Vec::is_empty) =>
+        {
+            match reviewer {
+                "user" => Permission::Workspace,
+                "auto_review" => Permission::Auto,
+                _ => Permission::Native,
+            }
+        }
+        _ => Permission::Native,
+    }
+}
+
+fn override_permissions(params: &mut Value, mode: Permission, launch: bool) -> Result<()> {
+    let (sandbox, policy) = match mode {
+        Permission::Native if launch => return Ok(()),
+        Permission::ReadOnly => ("read-only", "readOnly"),
+        Permission::Workspace | Permission::Auto => ("workspace-write", "workspaceWrite"),
+        Permission::Bypass => ("danger-full-access", "dangerFullAccess"),
+        _ => anyhow::bail!("Unsupported Codex permissions"),
+    };
+    if launch {
+        params["sandbox"] = json!(sandbox);
+    } else {
+        params["sandboxPolicy"] = json!({"type":policy});
+    }
+    params["approvalPolicy"] = json!(if mode == Permission::Bypass {
+        "never"
+    } else {
+        "on-request"
+    });
+    params["approvalsReviewer"] = json!(if mode == Permission::Auto {
+        "auto_review"
+    } else {
+        "user"
+    });
+    Ok(())
+}
+
 struct Server {
     rpc: Rpc,
+    mode_updates: mpsc::Receiver<Permission>,
     thread: Arc<OnceLock<String>>,
     defaults: HashMap<String, String>,
     cwd: String,
@@ -103,7 +160,9 @@ impl Server {
             .spawn()
             .context("Cannot start Codex app-server")?;
         let (tx, responses) = mpsc::channel();
+        let (mode_tx, mode_updates) = mpsc::channel();
         let rpc = Rpc {
+            permissions: None,
             agent_pid: child.id(),
             stdin: Arc::new(Mutex::new(child.stdin.take().unwrap())),
             responses,
@@ -112,6 +171,7 @@ impl Server {
         };
         let mut server = Self {
             rpc,
+            mode_updates,
             thread: Arc::default(),
             defaults: HashMap::new(),
             cwd: cwd.into(),
@@ -141,6 +201,9 @@ impl Server {
                     && event["params"]["threadId"] == *thread
                 {
                     match event["method"].as_str() {
+                        Some("thread/settings/updated") => {
+                            let _ = mode_tx.send(permissions(&event["params"]["threadSettings"]));
+                        }
                         Some("turn/started") => failed = false,
                         Some("turn/completed") => {
                             failed = event["params"]["turn"]["status"] == "failed"
@@ -155,7 +218,7 @@ impl Server {
         });
         let init = server.call(
             "initialize",
-            json!({"clientInfo":{"name":"maestro","version":env!("CARGO_PKG_VERSION")}}),
+            json!({"clientInfo":{"name":"maestro","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":worker.is_some()}}),
         );
         if init.is_err() {
             drop(server);
@@ -253,12 +316,17 @@ struct Chat {
 }
 
 impl Chat {
-    fn start(mut server: Server, mut model: Model) -> Result<Self> {
+    fn start(mut server: Server, mut model: Model, permission: Permission) -> Result<Self> {
         ensure!(
             server.catalog()?.iter().any(|m| model.accepts(m)),
             "Model unavailable"
         );
-        let start = server.call("thread/start", json!({"cwd":server.cwd,"model":model.id}))?;
+        let mut params = json!({"cwd":server.cwd,"model":model.id});
+        override_permissions(&mut params, permission, true)?;
+        let start = server.call("thread/start", params)?;
+        let actual = permissions(&start);
+        ensure!(permission.accepts(actual), "Unconfirmed Codex permissions");
+        server.rpc.permissions = Some(Permissions::live(Agent::Codex, actual));
         let thread = &start["thread"];
         let id = thread["id"]
             .as_str()
@@ -288,6 +356,9 @@ impl Chat {
             .server
             .rpc
             .request(json!({"method":"thread/read", "params":{"threadId":self.id}}))?;
+        if let Some(mode) = self.server.mode_updates.try_iter().last() {
+            self.server.rpc.permissions = Some(Permissions::live(Agent::Codex, mode));
+        }
         let thread = &reply["result"]["thread"];
         ensure!(
             thread["id"] == self.id
@@ -323,8 +394,10 @@ impl Chat {
         else {
             return Ok(None);
         };
+        let shown = self.server.rpc.permissions.clone();
         let state = self.state()?;
         let accepted = match action {
+            _ if action.checks_permissions() && self.server.rpc.permissions != shown => false,
             Action::Skills => {
                 send(stream.get_mut(), &self.server.skills()?)?;
                 return Ok(None);
@@ -334,6 +407,17 @@ impl Chat {
                 return Ok(None);
             }
             Action::End if state != "working" => return Ok(Some(stream.into_inner())),
+            Action::SetPermission(next) if super::can_prompt(state) => {
+                let mut params = json!({"threadId":self.id});
+                override_permissions(&mut params, next, false)?;
+                // The response is empty. Only the matching thread's notification reports the applied policy.
+                self.server.rpc.permissions =
+                    Some(Permissions::live(Agent::Codex, Permission::Unconfirmed));
+                self.server.call("thread/settings/update", params)?;
+                let actual = self.server.mode_updates.recv_timeout(super::TIMEOUT)?;
+                self.server.rpc.permissions = Some(Permissions::live(Agent::Codex, actual));
+                actual == next
+            }
             Action::SetModel(mut model) if state != "working" => {
                 let available = self.server.catalog()?;
                 if model.effort.is_none() {
@@ -395,7 +479,7 @@ pub fn serve(worker: &str, model: Model) -> Result<()> {
     local::socket(Agent::Codex, worker)?;
     let cwd = env::current_dir()?;
     let (server, child) = Server::connect(cwd.to_str().context("Invalid project")?, Some(worker))?;
-    let mut chat = Chat::start(server, model)?;
+    let mut chat = Chat::start(server, model, Permission::receive(Agent::Codex)?)?;
     let id = chat.id.clone();
     let location = worker.to_owned();
     super::supervise(

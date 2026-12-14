@@ -12,7 +12,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 
 use super::{
-    Action, Model, Rpc,
+    Action, Model, Permission, Permissions, Rpc,
     approval::Request,
     live::Broadcast,
     local, send,
@@ -158,6 +158,16 @@ fn offered(config: &Value, key: &str, choice: &str) -> bool {
         .is_some_and(|options| options.iter().any(|o| o["value"] == choice))
 }
 
+fn mode_name(mode: Permission) -> Option<&'static str> {
+    match mode {
+        Permission::Default => Some("default"),
+        Permission::Plan => Some("plan"),
+        Permission::AcceptEdits => Some("accept-edits"),
+        Permission::Auto => Some("auto"),
+        _ => None,
+    }
+}
+
 fn changes(tool: &Value) -> Vec<Change> {
     let Some(content) = tool["content"].as_array() else {
         return Vec::new();
@@ -243,6 +253,22 @@ impl State {
             self.changing = None;
             self.config = event["result"]["configOptions"].clone();
         }
+    }
+
+    fn permissions(&self) -> Permissions {
+        let mut modes = Permissions::live(Agent::Antigravity, Permission::Unconfirmed);
+        modes.choices.retain(|&mode| {
+            mode_name(mode).is_some_and(|name| offered(&self.config, "mode", name))
+        });
+        if self.changing.is_none()
+            && let Some(&mode) = modes
+                .choices
+                .iter()
+                .find(|&&mode| mode_name(mode) == value(&self.config, "mode"))
+        {
+            modes.current = mode;
+        }
+        modes
     }
 
     fn available_models(&self) -> Vec<Model> {
@@ -461,6 +487,7 @@ impl Chat {
         let shared = state.clone();
         let live = Broadcast::default();
         let rpc = Rpc {
+            permissions: None,
             agent_pid: child.id(),
             stdin: Arc::new(Mutex::new(child.stdin.take().unwrap())),
             responses,
@@ -555,7 +582,13 @@ impl Chat {
         Ok(event["result"].take())
     }
 
-    fn start(&mut self, cwd: &str, selected: &Model, worker: &str) -> Result<()> {
+    fn start(
+        &mut self,
+        cwd: &str,
+        selected: &Model,
+        worker: &str,
+        permission: Permission,
+    ) -> Result<()> {
         let init = self.call(
             "initialize",
             json!({
@@ -600,7 +633,16 @@ impl Chat {
                 "Unconfirmed Antigravity model"
             );
         }
-        self.select(selected)
+        self.select(selected)?;
+        if let Some(name) = mode_name(permission) {
+            self.set("mode", name)?;
+        }
+        let current = self.state.lock().unwrap().permissions().current;
+        ensure!(
+            permission.accepts(current),
+            "Unconfirmed Antigravity permissions"
+        );
+        Ok(())
     }
 
     fn set(&mut self, key: &str, choice: &str) -> Result<()> {
@@ -663,6 +705,7 @@ impl Chat {
     fn handle(&mut self, stream: UnixStream, worker: &str) -> Result<Option<UnixStream>> {
         let (status, model) = {
             let state = self.state.lock().unwrap();
+            self.rpc.permissions = Some(state.permissions());
             (state.status(), state.selected())
         };
         let Some((mut stream, action)) =
@@ -706,10 +749,20 @@ impl Chat {
                 return Ok(None);
             }
             _ if state.disconnected => false,
+            _ if action.checks_permissions()
+                && self.rpc.permissions.as_ref() != Some(&state.permissions()) =>
+            {
+                false
+            }
             Action::End if state.prompt.is_none() => {
                 drop(state);
                 self.call("session/close", json!({"sessionId":self.id}))?;
                 return Ok(Some(stream.into_inner()));
+            }
+            Action::SetPermission(next) if state.prompt.is_none() => {
+                drop(state);
+                self.set("mode", mode_name(next).context("Unsupported mode")?)?;
+                true
             }
             Action::SetModel(next)
                 if state.prompt.is_none() && state.models.iter().any(|m| next.accepts(m)) =>
@@ -770,6 +823,7 @@ pub fn serve(worker: &str, model: Model) -> Result<()> {
     nix::unistd::setsid()?;
     local::socket(Agent::Antigravity, worker)?;
     let cwd = env::current_dir()?;
+    let permission = Permission::receive(Agent::Antigravity)?;
     let mut child = Command::new("agy")
         .args(["acp", "--stdio"])
         .stdin(Stdio::piped())
@@ -777,7 +831,12 @@ pub fn serve(worker: &str, model: Model) -> Result<()> {
         .stderr(Stdio::null())
         .spawn()?;
     let mut chat = Chat::connect(&mut child);
-    if let Err(error) = chat.start(cwd.to_str().context("Invalid project")?, &model, worker) {
+    if let Err(error) = chat.start(
+        cwd.to_str().context("Invalid project")?,
+        &model,
+        worker,
+        permission,
+    ) {
         if !chat.id.is_empty() {
             let _ = chat.call("session/close", json!({"sessionId":chat.id}));
         }
@@ -873,6 +932,26 @@ mod tests {
         data["num_turns"] = json!(1);
         assert!(catalog(&data, &project, root.path()).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn permission_choices_match_the_live_profile_not_just_the_cli_flags() {
+        let mut state = State {
+            config: json!([{"id":"mode","currentValue":"plan","options":[{"value":"default"},{"value":"plan"}]}]),
+            ..Default::default()
+        };
+        assert_eq!(
+            state.permissions().choices,
+            [Permission::Default, Permission::Plan]
+        );
+        assert_eq!(state.permissions().current, Permission::Plan);
+        state.config[0]["options"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"value":"auto"}));
+        assert!(state.permissions().choices.contains(&Permission::Auto));
+        state.changing = Some(8);
+        assert_eq!(state.permissions().current, Permission::Unconfirmed);
     }
 
     #[test]

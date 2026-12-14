@@ -130,7 +130,7 @@ def expect(text, keys=b"", timeout=6):
     raise AssertionError((text, data[-700:]))
 
 
-def check_model(agent, worker, conversation, model, effort):
+def check_model(agent, worker, conversation, model, effort, mode=None):
     path = pathlib.Path(os.environ["XDG_STATE_HOME"]) / "maestro" / (agent + "-" + worker[7:] + ".sock")
     with socket.socket(socket.AF_UNIX) as sock:
         sock.settimeout(4)
@@ -138,11 +138,26 @@ def check_model(agent, worker, conversation, model, effort):
         reader = sock.makefile("rb")
         status = json.loads(reader.readline())
         assert status["id"] == conversation and status["worker"] == worker[7:]
+        if agent == "pi":
+            assert status["permissions"] is None
+        elif mode:
+            assert status["permissions"]["current"] == mode, status["permissions"]
         # Knowing the worker path and UUID does not make this process an agent tool.
         sock.sendall(b'"ParentContext"\n')
         assert json.loads(reader.readline()) is False
         reader.close()
         assert status["model"]["id"] == model and status["model"]["effort"] == effort, status["model"]
+
+
+def permissions(mode, *, live=False):
+    expect("Permissions ·", b"/permissions\r")
+    expect("Permissions: " + mode if live else "Write a prompt", mode.encode() + b"\r")
+
+
+def bypass():
+    expect("Permissions ·", b"/permissions\r")
+    expect("Cancel", b"bypass\r")
+    expect("Permissions: Bypass permissions", b"\x1b[B\r")
 
 
 def effort(level, *, live=False):
@@ -152,6 +167,9 @@ def effort(level, *, live=False):
 
 try:
     expect("New chat")
+    # Pi has no native mode picker. An unmatched slash command stays literal.
+    expect("Enter send", b"/permissions\r")
+    expect("Draft cleared", b"\x03")
     def kill_cli(target, answer, **kwargs):
         return subprocess.run([ma, "kill", target], input=answer, text=True, capture_output=True, timeout=12, **kwargs)
     extra = subprocess.check_output([ma, "new"], text=True).strip()
@@ -324,6 +342,10 @@ try:
         expect("Write a prompt", b"6sol\r")
         expect("GPT-6 Luna", b"/model\r")
         expect("GPT-6 Luna · Low", b"6luna\r")
+        permissions("Read-only")
+        expect("Permissions ·", b"\x10permissions\r")
+        expect("Cancel", b"bypass\r")
+        expect("Write a prompt", b"\r")
         expect("/shine", b"/shn")
         expect("$shine", b"\r")
         expect("Accepted by Codex", b"codex check\r")
@@ -343,12 +365,16 @@ try:
         saved = subprocess.check_output([ma, "show", row[4]], text=True)
         assert saved.count("You: $shine codex check") == 1
         assert "skill marker" not in saved and "context marker" not in saved
-        check_model("codex", row[4], row[5], "gpt-6-luna", "low")
+        check_model("codex", row[4], row[5], "gpt-6-luna", "low", "ReadOnly")
+        permissions("Auto review", live=True)
+        check_model("codex", row[4], row[5], "gpt-6-luna", "low", "Auto")
+        permissions("Workspace write", live=True)
+        permissions("Workspace write", live=True)
         expect("GPT-6 Sol", b"/model\r")
         expect("next turn", b"6sol\r")
         check_model("codex", row[4], row[5], "gpt-6-sol", "high")
         effort("xhigh", live=True)
-        check_model("codex", row[4], row[5], "gpt-6-sol", "xhigh")
+        check_model("codex", row[4], row[5], "gpt-6-sol", "xhigh", "Workspace")
         expect("Accepted by Codex", b"SECOND check\r")
         deadline = time.monotonic() + 5
         while '"SECOND check"' not in files[0].read_text():
@@ -360,6 +386,9 @@ try:
             "gpt-6-luna", "gpt-6-sol",
         ]
         assert [e["payload"]["effort"] for e in entries if e["type"] == "turn_context"] == ["low", "xhigh"]
+        assert [e["payload"]["sandbox_policy"]["type"] for e in entries if e["type"] == "turn_context"] == [
+            "read-only", "workspace-write",
+        ]
         other = dict(os.environ, CODEX_HOME=os.environ["HOME"] + "/other")
         listing = subprocess.run([ma, "ls"], env=other, text=True, capture_output=True, check=True)
         assert row[4] not in listing.stdout and "Skipped 1" in listing.stderr
@@ -372,13 +401,19 @@ try:
         expect("unfinished", b"\x1b[B")
         expect("Draft cleared", b"\x03")
         assert subprocess.check_output([ma, "show", row[4]], text=True) == saved
+        bypass()
+        check_model("codex", row[4], row[5], "gpt-6-sol", "xhigh", "Bypass")
         expect("End this Codex chat?", b"/end\r")
         expect("Chat ended", b"\x1b[B\r")
 
+        expect("Permissions · Codex · Workspace write", b"/permissions\r")
+        expect("Write a prompt", b"\x1b")
+        bypass()
         expect("Accepted by Codex", b"stop codex test\r")
         rows = subprocess.check_output([ma, "ls"], text=True).splitlines()
         active, = [line.split("\t") for line in rows if line.startswith("Codex\t")]
         assert active[1] == "working"
+        check_model("codex", active[4], active[5], "gpt-6-sol", "xhigh", "Bypass")
         expect("Keep running", b"draft pending\x10kill\r")
         expect("Unsent draft", b"\x1b[B\r")
         assert active[4] not in subprocess.check_output([ma, "ls"], text=True)
@@ -392,6 +427,7 @@ try:
         rows = subprocess.check_output([ma, "ls"], text=True).splitlines()
         failed, = [line.split("\t") for line in rows if line.startswith("Codex\t")]
         assert failed[1] == "error"
+        check_model("codex", failed[4], failed[5], "gpt-6-sol", "xhigh", "Workspace")
         saved = subprocess.check_output([ma, "show", failed[4]], text=True)
         assert "Codex error:" in saved and "MAESTRO_TEST_MISSING_KEY" not in saved
         expect("End this Codex chat?", b"/end\r")
@@ -421,6 +457,7 @@ try:
         expect("Claude Sonnet", b"\x1b[B\r")
         assert not json.loads(config.read_text())["projects"].get(os.getcwd(), {}).get("hasTrustDialogAccepted")
         expect("Write a prompt", b"sonnet\r")
+        permissions("Plan")
         effort("low")
         expect("Project test skill", b"$shn")
         expect("$shine", b"\r")
@@ -439,12 +476,14 @@ try:
         transcript, = pathlib.Path(os.environ["CLAUDE_CONFIG_DIR"]).glob("projects/*/" + row[5] + ".jsonl")
         assert "Project context marker." in transcript.read_text()
         assert "Project skill marker." in transcript.read_text()
-        check_model("claude", row[4], row[5], "claude-sonnet-5-5", "low")
+        check_model("claude", row[4], row[5], "claude-sonnet-5-5", "low", "Plan")
+        permissions("Auto", live=True)
+        permissions("Accept edits", live=True)
         expect("Claude Haiku", b"/model\r")
         expect("next turn", b"haiku\r")
         check_model("claude", row[4], row[5], "claude-haiku-5-5", "medium")
         effort("high", live=True)
-        check_model("claude", row[4], row[5], "claude-haiku-5-5", "high")
+        check_model("claude", row[4], row[5], "claude-haiku-5-5", "high", "AcceptEdits")
         expect("Shared skill", b"$shrd")
         expect("$shared", b"\r")
         expect("retry 1", b"check again\r")
@@ -455,9 +494,11 @@ try:
         assert "Shared skill marker." in transcript.read_text() and "skill marker" not in saved
         expect("Claude Code chat?", b"/end\r")
         expect("Chat ended", b"\x1b[B\r")
+        bypass()
         expect("retry 1", b"stop test\r")
         rows = subprocess.check_output([ma, "ls"], text=True).splitlines()
         row, = [line.split("\t") for line in rows if line.startswith("Claude Code\t")]
+        check_model("claude", row[4], row[5], "claude-haiku-5-5", "high", "Bypass")
         expect("Keep running", b"/kill\r")
         expect("managed", b"\r")
         assert row[4] in subprocess.check_output([ma, "ls"], text=True)
@@ -475,7 +516,7 @@ try:
     if shutil.which("claude"):
         # A remembered model is not a permission grant, and confirmation must not submit.
         ui = subprocess.Popen([ma], stdin=slave, stdout=slave, stderr=slave, process_group=0)
-        expect("Claude Code")
+        expect("Accept edits")
         expect("Trust this project with Claude Code?", b"$")
         expect("Write a prompt", b"\x1b")
         expect("Trust this project with Claude Code?", b"still a draft\r")
@@ -503,6 +544,7 @@ try:
         expect("· Agent", b"\x10agent\r")
         expect("Gemini 3.1 Pro", b"anti\r")
         expect("Write a prompt", b"3.1-pro-low\r")
+        permissions("Plan")
         effort("low")
         expect("User test skill", b"$mdl")
         expect("Write a prompt", b"\x1b")
@@ -524,13 +566,14 @@ try:
         assert str(pathlib.Path.cwd() / ".agents/skills/shine/SKILL.md") in native
         assert '/shine inspect @\\"sample file.txt\\"' in native and "file body marker" not in native
         expect("Low · idle", b"\x03")
-        check_model("agy", row[4], row[5], "gemini-3.1-pro", "low")
+        check_model("agy", row[4], row[5], "gemini-3.1-pro", "low", "Plan")
+        permissions("Accept edits", live=True)
         effort("high", live=True)
         check_model("agy", row[4], row[5], "gemini-3.1-pro", "high")
         expect("Gemini 4 Neon", b"/model\r")
         expect("next turn", b"4neon\r")
         effort("medium", live=True)
-        check_model("agy", row[4], row[5], "gemini-4-neon", "medium")
+        check_model("agy", row[4], row[5], "gemini-4-neon", "medium", "AcceptEdits")
         expect("Gemini 3.1 Pro", b"/model\r")
         expect("next turn", b"3.1pro\r")
         check_model("agy", row[4], row[5], "gemini-3.1-pro", "high")

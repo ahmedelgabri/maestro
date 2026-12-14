@@ -8,7 +8,11 @@ use ratatui::{
 use rusqlite::{OptionalExtension, params};
 
 use super::draft::Draft;
-use crate::{Agent, managed::Model, storage};
+use crate::{
+    Agent, Session,
+    managed::{Model, Permission},
+    storage,
+};
 
 pub(super) struct Home {
     pub cwd: String,
@@ -16,6 +20,7 @@ pub(super) struct Home {
     pub draft: Draft,
     pub editing: bool,
     pub model: Option<Model>,
+    pub permission: Permission,
 }
 
 fn project_key(cwd: &str) -> serde_json::Result<String> {
@@ -43,12 +48,36 @@ pub(super) fn restore_effort(cwd: &str, agent: Agent, model: &mut Model) -> Resu
     Ok(())
 }
 
+fn permission_key(cwd: &str, agent: Agent) -> serde_json::Result<String> {
+    serde_json::to_string(&(cwd, agent.id(), crate::managed::profile(agent)))
+}
+
+fn saved_permission(db: &rusqlite::Connection, cwd: &str, agent: Agent) -> Result<Permission> {
+    let saved: Option<String> = db
+        .query_row(
+            "SELECT mode FROM permission_defaults WHERE key=?",
+            [permission_key(cwd, agent)?],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(saved) = saved else {
+        return Ok(Permission::Native);
+    };
+    let mode = serde_json::from_str(&saved)?;
+    anyhow::ensure!(
+        mode != Permission::Bypass && Permission::choices(agent).contains(&mode),
+        "Invalid saved permissions"
+    );
+    Ok(mode)
+}
+
 impl Home {
     pub fn new(cwd: String) -> Result<Self> {
         let db = storage::state()?;
         let project = project_key(&cwd)?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS model_efforts (key TEXT PRIMARY KEY, effort TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS permission_defaults (key TEXT PRIMARY KEY, mode TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS pi_defaults (
             project TEXT PRIMARY KEY, provider TEXT NOT NULL, model TEXT NOT NULL
         );
@@ -105,6 +134,7 @@ impl Home {
         let draft = Draft::load(&db, format!("new:pi:{project}"))?;
         crate::project::remember(&db, &cwd)?;
         Ok(Self {
+            permission: saved_permission(&db, &cwd, agent)?,
             cwd,
             agent,
             draft,
@@ -149,8 +179,34 @@ impl Home {
         }
         tx.commit()?;
         if cwd.is_none_or(|path| path == self.cwd) {
+            if agent != self.agent {
+                self.permission = saved_permission(&db, cwd.unwrap_or(&self.cwd), agent)?;
+            }
             self.agent = agent;
             self.model = Some(model);
+        }
+        Ok(())
+    }
+
+    pub fn set_permission(&mut self, mode: Permission, target: Option<&Session>) -> Result<()> {
+        let (agent, cwd) = target.map_or((self.agent, &self.cwd), |s| (s.agent, &s.cwd));
+        if mode != Permission::Bypass {
+            storage::state()?.execute(
+                "INSERT OR REPLACE INTO permission_defaults(key, mode) VALUES (?, ?)",
+                params![permission_key(cwd, agent)?, serde_json::to_string(&mode)?],
+            )?;
+        }
+        if target.is_none()
+            || (mode != Permission::Bypass && self.cwd == *cwd && self.agent == agent)
+        {
+            self.permission = mode;
+        }
+        Ok(())
+    }
+
+    pub fn clear_bypass(&mut self) -> Result<()> {
+        if self.permission == Permission::Bypass {
+            self.permission = saved_permission(&storage::state()?, &self.cwd, self.agent)?;
         }
         Ok(())
     }
@@ -170,6 +226,16 @@ impl Home {
                 format!(" {} ", self.agent.label()).bold(),
                 " · ".dim(),
                 label.cyan(),
+                if self.agent == Agent::Pi {
+                    "".into()
+                } else {
+                    let mode = format!(" · {}", self.permission.label(self.agent));
+                    if self.permission == Permission::Bypass {
+                        mode.red().bold()
+                    } else {
+                        mode.yellow()
+                    }
+                },
             ]),
             tabs,
         );

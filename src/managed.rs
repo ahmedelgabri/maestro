@@ -10,8 +10,10 @@ pub use codex::serve as serve_codex;
 mod local;
 mod model;
 mod parent;
+mod permission;
 pub use model::Model;
 pub use parent::serve as serve_tools;
+pub use permission::{Permission, Permissions};
 mod skills;
 pub use skills::{invocation, skills};
 
@@ -59,6 +61,13 @@ pub enum Action {
     Models,
     Skills,
     SetModel(Model),
+    SetPermission(Permission),
+}
+
+impl Action {
+    fn checks_permissions(&self) -> bool {
+        matches!(self, Self::Prompt { .. } | Self::SetPermission(_))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -68,6 +77,7 @@ struct Status {
     id: String,
     state: String,
     model: Option<Model>,
+    permissions: Option<Permissions>,
     pid: u32,
     cwd: String,
     profile: [Option<std::ffi::OsString>; 3],
@@ -269,6 +279,12 @@ pub fn review(target: &Session, ticket: String) -> Result<Review> {
 
 pub fn submit(target: &Session, action: Action) -> Result<Outcome> {
     let (current, mut stream) = local::verified(target)?;
+    if action.checks_permissions() {
+        ensure!(
+            current.permissions == target.permissions,
+            "Permissions changed. Check /permissions."
+        );
+    }
     if matches!(action, Action::SetModel(_)) {
         ensure!(
             current.model == target.model,
@@ -281,6 +297,15 @@ pub fn submit(target: &Session, action: Action) -> Result<Outcome> {
     loop {
         match receive(&mut stream) {
             Ok(true) => {
+                if let Action::SetPermission(requested) = &action {
+                    let verified = local::verified(target)
+                        .is_ok_and(|(s, _)| s.permissions.is_some_and(|p| p.current == *requested));
+                    return Ok(if verified {
+                        Outcome::Accepted
+                    } else {
+                        Outcome::Unknown
+                    });
+                }
                 let Action::SetModel(requested) = &action else {
                     return Ok(Outcome::Accepted);
                 };
@@ -348,6 +373,7 @@ fn can_end(response: &Value, id: &str, failed: bool) -> Result<bool> {
 type PiPrompt = Arc<Mutex<Option<(String, UnixStream)>>>;
 
 struct Rpc {
+    permissions: Option<Permissions>,
     agent_pid: u32,
     stdin: Arc<Mutex<ChildStdin>>,
     responses: mpsc::Receiver<(Value, bool)>,
@@ -415,7 +441,8 @@ impl Rpc {
         } else {
             state
         };
-        let status = status(agent, worker, id, state, model)?;
+        let mut status = status(agent, worker, id, state, model)?;
+        status.permissions.clone_from(&self.permissions);
         send(stream.get_mut(), &status)?;
         if stream.fill_buf()?.is_empty() {
             return Ok(None);
@@ -439,6 +466,31 @@ impl Rpc {
                 }
                 drop(stdin);
                 send(stream.get_mut(), &reply.is_some())?;
+            }
+            Action::SetPermission(next)
+                if self.live.blocked()
+                    || !can_prompt(state)
+                    || !self
+                        .permissions
+                        .as_ref()
+                        .is_some_and(|p| p.choices.contains(&next)) =>
+            {
+                send(stream.get_mut(), &false)?;
+            }
+            // Codex does not emit a settings notification for a no-op.
+            Action::SetPermission(next)
+                if self.permissions.as_ref().is_some_and(|p| p.current == next) =>
+            {
+                send(stream.get_mut(), &true)?;
+            }
+            Action::Prompt { .. }
+                if agent != Agent::Pi
+                    && self
+                        .permissions
+                        .as_ref()
+                        .is_none_or(|p| p.current == Permission::Unconfirmed) =>
+            {
+                send(stream.get_mut(), &false)?;
             }
             Action::End | Action::SetModel(_) | Action::Prompt { .. } if self.live.blocked() => {
                 send(stream.get_mut(), &false)?;
@@ -606,6 +658,7 @@ fn status(
             .to_str()
             .context("Non-UTF-8 directory")?
             .into(),
+        permissions: None,
         profile: profile(agent),
         pid: std::process::id(),
         id: id.to_owned(),
@@ -722,6 +775,7 @@ pub fn serve(id: &str) -> Result<()> {
     let (tx, responses) = mpsc::channel();
     let live = live::Broadcast::default();
     let mut rpc = Rpc {
+        permissions: None,
         agent_pid: child.id(),
         stdin,
         responses,

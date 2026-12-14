@@ -31,7 +31,7 @@ use ratatui::{
 
 use crate::{
     Session, Snapshot, history,
-    managed::{self, Model},
+    managed::{self, Model, Permission, Permissions},
     plain, storage,
 };
 use browser::Browser;
@@ -356,6 +356,10 @@ fn open(host: Option<String>, target: Session, model: Option<Model>) -> Result<(
             .is_some_and(|m| requested.accepts(m))),
         "Agent model changed. No prompt sent."
     );
+    anyhow::ensure!(
+        model.is_none() || snapshot.sessions[i].permissions == target.permissions,
+        "Permissions changed during launch. No prompt sent. Check /agents."
+    );
     let chat = Chat::open(snapshot.sessions[i].clone(), host.as_deref())?;
     Ok((snapshot, chat))
 }
@@ -433,6 +437,7 @@ fn browse(
                 .map_err(|_| io::Error::other("Open worker failed"))?
             {
                 Ok((fresh, mut opened)) => {
+                    home.clear_bypass()?;
                     if launching
                         && !sidebar
                         && let Err(e) = opened.first_prompt(&mut home.draft)
@@ -451,7 +456,10 @@ fn browse(
                 }
                 Err(e) => match e.downcast::<managed::ClaudeWorkspace>() {
                     Ok(workspace) => picker = Some(Picker::trust(workspace, AfterTrust::Draft)),
-                    Err(e) => notice = format!(" {}", plain(&e.to_string())),
+                    Err(e) => {
+                        home.clear_bypass()?;
+                        notice = format!(" {}", plain(&e.to_string()));
+                    }
                 },
             }
             launching = false;
@@ -475,6 +483,11 @@ fn browse(
                     browser.reload(&snapshot.sessions, None)?;
                     chat = None;
                     home.editing = true;
+                    next = Instant::now();
+                }
+                Ok(Some(Completion::Permission(mode))) => {
+                    home.set_permission(mode, Some(&c.target))?;
+                    notice = format!(" Permissions: {}", mode.label(c.target.agent));
                     next = Instant::now();
                 }
                 Ok(Some(Completion::Selected(requested))) => {
@@ -923,6 +936,7 @@ fn browse(
                         }
                     }
                     Choice::New => {
+                        home.clear_bypass()?;
                         if let Some(mut c) = chat.take() {
                             c.save()?;
                         }
@@ -933,7 +947,7 @@ fn browse(
                         notice = " Use /new to change agent without transferring this conversation."
                             .into()
                     }
-                    Choice::Models | Choice::Effort
+                    Choice::Models | Choice::Effort | Choice::Permissions
                         if chat
                             .as_ref()
                             .is_some_and(|c| c.target.managed_pid.is_none()) =>
@@ -947,6 +961,43 @@ fn browse(
                             home.cwd.clone(),
                             approvals.get(&home.cwd).cloned(),
                         ))
+                    }
+                    Choice::Permissions => {
+                        let (agent, modes) = match &chat {
+                            Some(c) => (c.target.agent, c.target.permissions.clone()),
+                            None => (
+                                home.agent,
+                                Some(Permissions::draft(home.agent, home.permission)),
+                            ),
+                        };
+                        if let Some(modes) = modes.filter(|m| !m.choices.is_empty()) {
+                            picker =
+                                Some(Picker::permissions(agent, modes.current, &modes.choices));
+                        } else {
+                            notice = " Cannot verify agent permissions.".into();
+                        }
+                    }
+                    Choice::SetPermission(expected, Permission::Bypass) => {
+                        let agent = chat.as_ref().map_or(home.agent, |c| c.target.agent);
+                        picker = Some(Picker::bypass(agent, expected));
+                    }
+                    Choice::SetPermission(..) | Choice::ConfirmBypass(_) => {
+                        let (expected, mode) = match choice {
+                            Choice::SetPermission(expected, mode) => (expected, mode),
+                            Choice::ConfirmBypass(expected) => (expected, Permission::Bypass),
+                            _ => unreachable!(),
+                        };
+                        if let Some(c) = &mut chat {
+                            updating = None;
+                            if let Err(e) = c.set_permission(expected, mode) {
+                                notice = format!(" {e}");
+                            }
+                        } else if expected == home.permission {
+                            home.set_permission(mode, None)?;
+                            notice = format!(" Permissions: {}", mode.label(home.agent));
+                        } else {
+                            notice = " Permissions changed. Select again.".into();
+                        }
                     }
                     Choice::Models => {
                         picker = Some(Picker::models(
@@ -1064,6 +1115,10 @@ fn browse(
                         slash,
                         target.as_ref().is_some_and(|s| s.managed_pid.is_some()),
                     );
+                    if target.as_ref().is_none_or(|s| s.managed_pid.is_some()) {
+                        menu =
+                            menu.with_permissions(target.as_ref().map_or(home.agent, |s| s.agent));
+                    }
                     if slash || only {
                         menu = menu.with_skills(
                             home.agent,
@@ -1097,11 +1152,18 @@ fn browse(
                         updating = None;
                         let directory = home.cwd.clone();
                         let agent = home.agent;
+                        let permission = home.permission;
                         let approval = approvals.get(&home.cwd).cloned();
                         loading = Some(thread::spawn(move || {
                             open(
                                 None,
-                                managed::start(agent, &directory, Some(&model), approval.as_ref())?,
+                                managed::start(
+                                    agent,
+                                    &directory,
+                                    Some(&model),
+                                    approval.as_ref(),
+                                    permission,
+                                )?,
                                 Some(model),
                             )
                         }));
@@ -1193,6 +1255,7 @@ mod tests {
             location: block.into(),
             managed_pid: None,
             model: None,
+            permissions: None,
             agent: Agent::Pi,
             group: "test".into(),
             state: "working".into(),

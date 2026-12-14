@@ -13,7 +13,7 @@ use super::{draft::Draft, view::View};
 use crate::{
     Session,
     history::Update,
-    managed::{self, Action, Model, Outcome, Preview, Watch},
+    managed::{self, Action, Model, Outcome, Permission, Preview, Watch},
     storage,
 };
 
@@ -27,11 +27,13 @@ enum Operation {
     Abort,
     End,
     Switch(Model),
+    SetPermission(Permission),
 }
 
 pub(super) enum Completion {
     Notice(&'static str),
     Selected(Model),
+    Permission(Permission),
     Ended,
 }
 
@@ -114,6 +116,7 @@ impl Chat {
         };
         self.target.state.clone_from(&sessions[i].state);
         self.target.model.clone_from(&sessions[i].model);
+        self.target.permissions.clone_from(&sessions[i].permissions);
         match history {
             Ok(Some(Update::Append { from, records })) => self
                 .view
@@ -197,6 +200,22 @@ impl Chat {
         Ok(())
     }
 
+    pub fn set_permission(&mut self, expected: Permission, mode: Permission) -> Result<()> {
+        ensure!(
+            self.idle(),
+            "Wait for the agent to finish before changing permissions."
+        );
+        ensure!(
+            self.target
+                .permissions
+                .as_ref()
+                .is_some_and(|p| p.current == expected && p.choices.contains(&mode)),
+            "Permissions changed. Select again."
+        );
+        self.dispatch(Action::SetPermission(mode));
+        Ok(())
+    }
+
     pub fn check_end(&self) -> Result<()> {
         let draft = self.draft.as_ref().context("Read-only session")?;
         ensure!(
@@ -245,6 +264,24 @@ impl Chat {
                     }
                 },
             ));
+        }
+        if let Operation::SetPermission(mode) = delivery.kind {
+            let permissions = self
+                .target
+                .permissions
+                .as_mut()
+                .context("Missing permissions")?;
+            return Ok(Some(match result? {
+                Outcome::Accepted => {
+                    permissions.current = mode;
+                    Completion::Permission(mode)
+                }
+                Outcome::Rejected => Notice(" Permissions rejected. Check /permissions."),
+                _ => {
+                    permissions.current = Permission::Unconfirmed;
+                    Notice(" Permissions unconfirmed. Check /permissions before sending.")
+                }
+            }));
         }
         if let Operation::Switch(model) = delivery.kind {
             return Ok(Some(match result? {
@@ -307,6 +344,7 @@ impl Chat {
             Action::Abort => Operation::Abort,
             Action::End => Operation::End,
             Action::SetModel(model) => Operation::Switch(model.clone()),
+            Action::SetPermission(mode) => Operation::SetPermission(*mode),
             Action::Models
             | Action::Skills
             | Action::Watch
@@ -377,6 +415,14 @@ impl Chat {
                         );
                         ensure!(!draft.text.trim().is_empty(), "Empty prompt");
                         ensure!(can_prompt, "Agent is not idle");
+                        ensure!(
+                            !self
+                                .target
+                                .permissions
+                                .as_ref()
+                                .is_some_and(|p| p.current == Permission::Unconfirmed),
+                            "Choose /permissions before sending."
+                        );
                         let model = self
                             .target
                             .model
@@ -439,7 +485,11 @@ impl Chat {
         let status = match (&self.draft, &self.pending) {
             (None, _) => "read-only · last saved branch",
             (_, Some(d)) if matches!(d.kind, Operation::Prompt) => "sending…",
-            (_, Some(d)) if matches!(d.kind, Operation::Switch(_)) => "switching…",
+            (_, Some(d))
+                if matches!(d.kind, Operation::Switch(_) | Operation::SetPermission(_)) =>
+            {
+                "switching…"
+            }
             (_, Some(d)) if matches!(d.kind, Operation::End) => "ending…",
             (_, Some(_)) => "interrupting…",
             (Some(d), _) if d.uncertain => "delivery unknown · check history",
@@ -462,13 +512,18 @@ impl Chat {
         } else {
             format!(" · {}", self.preview.activity)
         };
-        let title = if tabs.width < 64 {
-            format!(" {agent} · {state}{activity}{model} · {status}{mode}")
+        let permission = self.target.permissions.as_ref().map(|p| p.current);
+        let access = permission
+            .map(|p| format!(" · {}", p.label(self.target.agent)))
+            .unwrap_or_default();
+        let title = if tabs.width < 64 || permission == Some(Permission::Bypass) {
+            format!(" {agent} · {state}{access}{activity}{model} · {status}{mode}")
         } else {
-            format!(" {agent}{model} · {state}{activity} · {status}{mode}")
+            format!(" {agent}{model} · {state}{activity}{access} · {status}{mode}")
         };
         frame.render_widget(
             match state {
+                _ if permission == Some(Permission::Bypass) => title.red().bold(),
                 "error" | "disconnected" => title.red(),
                 "working" => title.green(),
                 "blocked" => title.yellow(),

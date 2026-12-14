@@ -114,6 +114,10 @@ The worker strip appears only when relevant. It never takes keyboard focus. A co
 | Agent busy | Stream public reply text into the conversation and show active tool names or the retry attempt in the header. Scrolling up holds the reading position. End resumes following. Keep the composer usable. If immediate send is unsupported, keep the draft and explain why. Interrupt targets the displayed turn, never an implicit group. |
 | Disconnected | Keep the transcript and draft visible. Disable writes until identity is verified. For uncertain delivery, offer history inspection before a deliberate retry. |
 
+## Permission settings
+
+Use `/permissions` or **Ctrl+P** in a draft or idle chat with Claude Code, Codex or Antigravity. Show the mode in the header. Pi has no native mode selector, so omit the command and indicator. Keep **Ctrl+G** available for native requests on all four agents. Remember ordinary choices for that project and agent profile across restarts. Confirm bypass explicitly for one chat only. Reconnecting to that chat is not a new grant. A new chat uses the prior ordinary choice, never the previous chat's bypass.
+
 ## Agreed delegation behavior (not implemented)
 
 - Ask the parent in ordinary language or use `/spawn` to choose an agent, model, effort and task. Both paths show the child in the same conversation and return its result to the parent.

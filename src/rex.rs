@@ -110,6 +110,7 @@ fn parse_snapshot(json: &str) -> io::Result<Snapshot> {
             agent,
             managed_pid: None,
             model: None,
+            permissions: None,
             location: plain(&block),
             group: plain(&b.session),
             state: plain(b.state.as_deref().unwrap_or("unknown")),

@@ -11,7 +11,7 @@ use ratatui::{
 
 use crate::{
     Agent, Session,
-    managed::{self, ClaudeWorkspace, Model},
+    managed::{self, ClaudeWorkspace, Model, Permission},
 };
 
 #[derive(Clone, Copy)]
@@ -29,6 +29,9 @@ pub(super) enum Choice {
     Models,
     Select(Agent),
     Effort,
+    Permissions,
+    SetPermission(Permission, Permission),
+    ConfirmBypass(Permission),
     Use(Agent, Model, String),
     Level(Model, Model),
     Chats,
@@ -47,6 +50,7 @@ pub(super) enum Choice {
 
 #[derive(PartialEq)]
 enum Mode {
+    Permissions(Agent),
     Search,
     Effort,
     Slash,
@@ -205,6 +209,52 @@ impl Picker {
                 })
                 .collect())
         }));
+        picker
+    }
+
+    pub fn with_permissions(mut self, agent: Agent) -> Self {
+        if !Permission::choices(agent).is_empty() {
+            self.options.insert(
+                2,
+                ("/permissions   Set permissions".into(), Choice::Permissions),
+            );
+        }
+        self
+    }
+
+    pub fn permissions(agent: Agent, current: Permission, choices: &[Permission]) -> Self {
+        let options = choices
+            .iter()
+            .map(|&mode| {
+                let mark = if mode == current { "✓" } else { " " };
+                let label = format!(
+                    "{mark} {}   ·   {}",
+                    mode.label(agent),
+                    mode.description(agent)
+                );
+                (label, Choice::SetPermission(current, mode))
+            })
+            .collect();
+        let mut picker = Self::new(
+            format!("Permissions · {} · {}", agent.label(), current.label(agent)),
+            options,
+        );
+        picker.mode = Mode::Permissions(agent);
+        picker
+    }
+
+    pub fn bypass(agent: Agent, current: Permission) -> Self {
+        let mut picker = Self::new(
+            format!("Bypass permissions for this {} chat?", agent.label()),
+            vec![
+                ("Cancel".into(), Choice::Cancel),
+                (
+                    "Bypass for this chat only".into(),
+                    Choice::ConfirmBypass(current),
+                ),
+            ],
+        );
+        picker.mode = Mode::Confirm;
         picker
     }
 
@@ -417,11 +467,14 @@ impl Picker {
             &self.query,
             self.options.iter().map(|option| {
                 use std::borrow::Cow;
-                let label = match &option.1 {
-                    Choice::Use(_, _, aliases) if !self.query.is_empty() => {
+                let label = match (&self.mode, &option.1) {
+                    (Mode::Permissions(agent), Choice::SetPermission(_, mode)) => {
+                        Cow::Borrowed(mode.label(*agent))
+                    }
+                    (_, Choice::Use(_, _, aliases)) if !self.query.is_empty() => {
                         Cow::Owned(format!("{}{}", option.0, aliases))
                     }
-                    Choice::Level(_, m) if !self.query.is_empty() => Cow::Owned(format!(
+                    (_, Choice::Level(_, m)) if !self.query.is_empty() => Cow::Owned(format!(
                         "{} {}",
                         option.0,
                         m.effort.as_deref().unwrap_or_default()
@@ -538,6 +591,8 @@ impl Picker {
                         body.height -= 1;
                     }
                     " Claude may run project hooks and start MCP servers."
+                } else if matches!(self.options.last(), Some((_, Choice::ConfirmBypass(_)))) {
+                    " Commands and file changes may run without approval."
                 } else if let Some((_, Choice::ConfirmKill(target))) = self.options.last() {
                     if target.agent == Agent::Antigravity {
                         " Live diffs will be lost. Forces exit if needed."
@@ -552,7 +607,9 @@ impl Picker {
             Mode::Slash => super::prompt(frame, detail, " /", &self.query),
             Mode::Skills => super::prompt(frame, detail, " $", &self.query),
             Mode::Files => super::prompt(frame, detail, " @", &self.query),
-            Mode::Search | Mode::Effort => super::prompt(frame, detail, " Search › ", &self.query),
+            Mode::Search | Mode::Effort | Mode::Permissions(_) => {
+                super::prompt(frame, detail, " Search › ", &self.query)
+            }
             Mode::Project(_) => super::prompt(frame, detail, " Path or search › ", &self.query),
         }
         if self.explicit_path() {
@@ -679,6 +736,38 @@ mod tests {
         picker.key(KeyCode::Backspace)?;
         assert!(picker.key(KeyCode::Enter)?.is_none());
         assert!(!picker.take_enter());
+        Ok(())
+    }
+
+    #[test]
+    fn permission_search_matches_the_mode_not_another_modes_description() -> Result<()> {
+        let options = Permission::choices(Agent::Claude);
+        let mut picker = Picker::permissions(Agent::Claude, Permission::Plan, options);
+        picker.paste("Auto");
+        assert!(matches!(
+            picker.key(KeyCode::Enter)?,
+            Some(Choice::SetPermission(_, Permission::Auto))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn permission_command_is_absent_for_pi_and_bypass_defaults_to_cancel() -> Result<()> {
+        for agent in Agent::LOCAL {
+            for slash in [true, false] {
+                let mut menu = Picker::commands(slash, true).with_permissions(agent);
+                menu.paste("permissions");
+                assert_eq!(
+                    menu.matches()
+                        .iter()
+                        .any(|(_, choice)| matches!(choice, Choice::Permissions)),
+                    agent != Agent::Pi
+                );
+            }
+        }
+        let mut confirm = Picker::bypass(Agent::Codex, Permission::ReadOnly);
+        confirm.paste("bypass");
+        assert!(matches!(confirm.key(KeyCode::Enter)?, Some(Choice::Cancel)));
         Ok(())
     }
 

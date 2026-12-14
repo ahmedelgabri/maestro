@@ -241,6 +241,7 @@ mod tests {
                 location: format!("block:{i}"),
                 managed_pid: None,
                 model: None,
+                permissions: None,
                 agent: Agent::Pi,
                 group: "work".into(),
                 state: state.into(),

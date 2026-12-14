@@ -17,7 +17,7 @@ use nix::{
     unistd::Uid,
 };
 
-use super::{Action, Model, Status, TIMEOUT, receive, send};
+use super::{Action, Model, Permission, Status, TIMEOUT, receive, send};
 use crate::{Agent, Session, Snapshot, is_conversation_id, project, storage};
 
 pub(super) fn socket(agent: Agent, id: &str) -> Result<PathBuf> {
@@ -83,6 +83,7 @@ fn channel(
         location: format!("worker:{id}"),
         managed_pid: Some(pid),
         model: status.model,
+        permissions: status.permissions,
         agent,
         group: format!("{name} · {}", &id[..8]),
         cwd: status.cwd,
@@ -211,7 +212,7 @@ pub fn discover() -> io::Result<Snapshot> {
 
 pub fn launch(host: Option<&str>, cwd: &str) -> Result<Session> {
     ensure!(host.is_none(), "Pi launch is local only");
-    start(Agent::Pi, cwd, None, None)
+    start(Agent::Pi, cwd, None, None, Permission::Native)
 }
 
 pub fn start(
@@ -219,6 +220,7 @@ pub fn start(
     cwd: &str,
     model: Option<&Model>,
     approval: Option<&super::ClaudeWorkspace>,
+    permission: Permission,
 ) -> Result<Session> {
     ensure!(
         project::resolve(Path::new(cwd))? == cwd,
@@ -245,7 +247,7 @@ pub fn start(
         .env_remove("REX_CLIENT")
         .env_remove("REX_SERVER")
         .env_remove("OSC7577_TOKEN")
-        .stdin(if workspace.is_some() {
+        .stdin(if agent != Agent::Pi {
             Stdio::piped()
         } else {
             Stdio::null()
@@ -253,6 +255,12 @@ pub fn start(
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;
+    if agent != Agent::Pi {
+        send(
+            worker.stdin.as_mut().context("Missing worker input")?,
+            &permission,
+        )?;
+    }
     // Only the new worker receives this exact workspace identity. Never export trust to its environment.
     if let Some(workspace) = workspace {
         send(
@@ -267,7 +275,7 @@ pub fn start(
     loop {
         ensure!(
             !reaper.is_finished(),
-            "{} worker exited. Check the installation, project and model.",
+            "{} worker exited. Check permissions, installation, project and model.",
             agent.label()
         );
         if path.exists() {
@@ -276,6 +284,14 @@ pub fn start(
             ensure!(
                 session.managed_pid == Some(pid) && session.cwd == cwd,
                 "Agent target changed"
+            );
+            ensure!(
+                agent == Agent::Pi
+                    || session
+                        .permissions
+                        .as_ref()
+                        .is_some_and(|p| permission.accepts(p.current)),
+                "Permissions unconfirmed. No prompt sent. Check /agents."
             );
             return Ok(session);
         }
