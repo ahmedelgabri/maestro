@@ -216,6 +216,7 @@ struct State {
     session: String,
     opening: Option<u64>,
     commands: BTreeMap<String, String>,
+    context_server: Option<String>,
     models: Vec<Model>,
     config: Value,
     changing: Option<u64>,
@@ -315,6 +316,30 @@ impl State {
         self.publish(live, "");
     }
 
+    fn tool_name(&self, tool: &Value) -> &'static str {
+        match tool["kind"].as_str() {
+            // ACP also tags MCP calls as execute. A title is not proof of the server or input.
+            Some("execute") if tool["name"] == "call_mcp_tool" => {
+                if let Some(server) = &self.context_server
+                    && tool["args"]
+                        == json!({"ServerName":server,"ToolName":"context","Arguments":{}})
+                    && tool["rawInput"] == tool["args"]
+                    && tool["locations"].is_null()
+                    && tool["content"].is_null()
+                {
+                    "context"
+                } else {
+                    "tool"
+                }
+            }
+            Some("execute") => "command",
+            Some("edit") => "edit",
+            Some("read") => "read",
+            Some("search") => "search",
+            _ => "tool",
+        }
+    }
+
     fn update(&mut self, live: &Broadcast, params: &Value) -> Vec<Value> {
         let mut withdrawn = Vec::new();
         if self.session.is_empty() || params["sessionId"] != self.session {
@@ -347,21 +372,15 @@ impl State {
                 let Some(id) = update["toolCallId"].as_str() else {
                     return withdrawn;
                 };
-                let name = match update["kind"].as_str() {
-                    Some("execute") => "command",
-                    Some("edit") => "edit",
-                    Some("read") => "read",
-                    Some("search") => "search",
-                    _ => "tool",
-                };
+                let name = self.tool_name(update);
+                let revised = ["name", "args", "rawInput", "kind", "content", "locations"]
+                    .iter()
+                    .any(|key| update.get(key).is_some());
                 let finished = matches!(update["status"].as_str(), Some("completed" | "failed"));
                 // Invalidate a pending decision before computing a replacement diff.
                 if finished {
                     live.finish_item(id);
-                } else if ["rawInput", "kind", "content", "locations"]
-                    .iter()
-                    .any(|key| update.get(key).is_some())
-                {
+                } else if revised {
                     withdrawn = live.cancel_requests(Some(id));
                 }
                 let edit = name == "edit"
@@ -396,7 +415,10 @@ impl State {
                         success,
                         changes,
                     });
-                } else if update.get("kind").is_some() || !self.tools.contains_key(id) {
+                } else if update.get("kind").is_some()
+                    || !self.tools.contains_key(id)
+                    || (revised && self.tools[id] == "context")
+                {
                     self.tools.insert(id.into(), name.into());
                 }
                 self.publish(live, "");
@@ -413,6 +435,7 @@ impl State {
             && params["sessionId"] == self.session
             && let Some(id) = params["toolCall"]["toolCallId"].as_str()
             && let Some(active) = self.tools.get(id)
+            && active == self.tool_name(&params["toolCall"])
             && let Some(request) =
                 Request::antigravity(event, active, self.patches.get(id).map(Vec::as_slice))
         {
@@ -438,6 +461,7 @@ impl Chat {
         let shared = state.clone();
         let live = Broadcast::default();
         let rpc = Rpc {
+            agent_pid: child.id(),
             stdin: Arc::new(Mutex::new(child.stdin.take().unwrap())),
             responses,
             sequence: 0,
@@ -531,7 +555,7 @@ impl Chat {
         Ok(event["result"].take())
     }
 
-    fn start(&mut self, cwd: &str, selected: &Model) -> Result<()> {
+    fn start(&mut self, cwd: &str, selected: &Model, worker: &str) -> Result<()> {
         let init = self.call(
             "initialize",
             json!({
@@ -544,8 +568,16 @@ impl Chat {
                 && init["agentCapabilities"]["sessionCapabilities"]["close"].is_object(),
             "Unsupported Antigravity ACP version"
         );
+        let mut servers = Vec::new();
+        if super::parent::enabled() {
+            let (name, mut spec) = super::parent::config(Agent::Antigravity, worker)?;
+            spec["name"] = json!(name);
+            self.state.lock().unwrap().context_server = Some(name);
+            spec["env"] = json!([]);
+            servers.push(spec);
+        }
         self.state.lock().unwrap().opening = Some(self.rpc.sequence + 1);
-        let mut session = self.call("session/new", json!({"cwd":cwd,"mcpServers":[]}))?;
+        let mut session = self.call("session/new", json!({"cwd":cwd,"mcpServers":servers}))?;
         self.id = session["sessionId"]
             .as_str()
             .filter(|id| is_conversation_id(id))
@@ -745,7 +777,7 @@ pub fn serve(worker: &str, model: Model) -> Result<()> {
         .stderr(Stdio::null())
         .spawn()?;
     let mut chat = Chat::connect(&mut child);
-    if let Err(error) = chat.start(cwd.to_str().context("Invalid project")?, &model) {
+    if let Err(error) = chat.start(cwd.to_str().context("Invalid project")?, &model, worker) {
         if !chat.id.is_empty() {
             let _ = chat.call("session/close", json!({"sessionId":chat.id}));
         }
@@ -999,6 +1031,57 @@ mod tests {
             json!({"sessionUpdate":"tool_call_update","toolCallId":"a","status":"failed"}),
         );
         assert!(!serde_json::to_string(&state.history)?.contains("revised"));
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_registered_context_tool_can_request_a_read_only_review() -> Result<()> {
+        let live = Broadcast::default();
+        let mut state = active();
+        let input = json!({"ServerName":"maestro_01234567","ToolName":"context","Arguments":{}});
+        let tool = json!({"sessionUpdate":"tool_call","kind":"execute","name":"call_mcp_tool",
+            "status":"pending","toolCallId":"a","args":input,"rawInput":input});
+        let event = json!({"id":8,"params":{"sessionId":"ours","toolCall":tool,"options":[
+            {"optionId":"allow","kind":"allow_once"},{"optionId":"deny","kind":"reject_once"}]}});
+        observe(&mut state, &live, tool.clone());
+        assert_eq!(state.permission(&live, &event), Some(cancelled(&json!(8))));
+
+        state.context_server = Some("maestro_01234567".into());
+        observe(&mut state, &live, tool.clone());
+        for (field, value) in [
+            ("ServerName", json!("maestro_76543210")),
+            ("ToolName", json!("delegate")),
+            ("Arguments", json!({"parent":"other"})),
+            ("extra", json!(true)),
+        ] {
+            let mut other = event.clone();
+            for key in ["args", "rawInput"] {
+                other["params"]["toolCall"][key][field] = value.clone();
+                assert_eq!(state.permission(&live, &other), Some(cancelled(&json!(8))));
+            }
+        }
+        assert!(!live.blocked());
+        assert!(state.permission(&live, &event).is_none());
+        let ticket = reconnect(&live)?.ticket.unwrap();
+        let review = live.review(&ticket).unwrap();
+        assert_eq!(review.choices, ["Decline", "Allow once"]);
+        assert!(review.details.contains("Maestro context"));
+        assert_eq!(
+            live.answer(&ticket, 1).unwrap()["result"]["outcome"]["optionId"],
+            "allow"
+        );
+        assert!(live.answer(&ticket, 1).is_none());
+
+        assert!(state.permission(&live, &event).is_none());
+        let ticket = reconnect(&live)?.ticket.unwrap();
+        observe(
+            &mut state,
+            &live,
+            json!({"sessionUpdate":"tool_call_update",
+            "toolCallId":"a","args":{"ToolName":"other"}}),
+        );
+        assert!(live.answer(&ticket, 1).is_none());
+        assert_eq!(state.permission(&live, &event), Some(cancelled(&json!(8))));
         Ok(())
     }
 

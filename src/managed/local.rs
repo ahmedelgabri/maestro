@@ -31,7 +31,7 @@ pub(super) fn socket(agent: Agent, id: &str) -> Result<PathBuf> {
     Ok(dir.join(format!("{}-{id}.sock", agent.id())))
 }
 
-fn peer_pid(stream: &UnixStream) -> Result<u32> {
+pub(super) fn peer_pid(stream: &UnixStream) -> Result<u32> {
     #[cfg(target_os = "macos")]
     let (uid, pid) = (
         getsockopt(stream, sockopt::LocalPeerCred)?.uid(),

@@ -135,8 +135,13 @@ def check_model(agent, worker, conversation, model, effort):
     with socket.socket(socket.AF_UNIX) as sock:
         sock.settimeout(4)
         sock.connect(str(path))
-        status = json.loads(sock.makefile("rb").readline())
+        reader = sock.makefile("rb")
+        status = json.loads(reader.readline())
         assert status["id"] == conversation and status["worker"] == worker[7:]
+        # Knowing the worker path and UUID does not make this process an agent tool.
+        sock.sendall(b'"ParentContext"\n')
+        assert json.loads(reader.readline()) is False
+        reader.close()
         assert status["model"]["id"] == model and status["model"]["effort"] == effort, status["model"]
 
 

@@ -82,9 +82,20 @@ struct Server {
 }
 
 impl Server {
-    fn connect(cwd: &str) -> Result<(Self, Child)> {
-        let mut child = Command::new("codex")
-            .args(["app-server", "--stdio"])
+    fn connect(cwd: &str, worker: Option<&str>) -> Result<(Self, Child)> {
+        let mut command = Command::new("codex");
+        command.args(["app-server", "--stdio"]);
+        if let Some(worker) = worker
+            && super::parent::enabled()
+        {
+            let (name, spec) = super::parent::config(Agent::Codex, worker)?;
+            for field in ["command", "args"] {
+                command
+                    .arg("-c")
+                    .arg(format!("mcp_servers.{name}.{field}={}", spec[field]));
+            }
+        }
+        let mut child = command
             .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -93,6 +104,7 @@ impl Server {
             .context("Cannot start Codex app-server")?;
         let (tx, responses) = mpsc::channel();
         let rpc = Rpc {
+            agent_pid: child.id(),
             stdin: Arc::new(Mutex::new(child.stdin.take().unwrap())),
             responses,
             sequence: 0,
@@ -225,7 +237,7 @@ pub(super) fn skills(cwd: &str) -> Result<Vec<Skill>> {
 }
 
 fn lookup<T>(cwd: &str, query: fn(&mut Server) -> Result<T>) -> Result<T> {
-    let (mut server, mut child) = Server::connect(cwd)?;
+    let (mut server, mut child) = Server::connect(cwd, None)?;
     let result = query(&mut server);
     drop(server);
     ensure!(child.wait()?.success(), "Codex lookup failed");
@@ -382,7 +394,7 @@ pub fn serve(worker: &str, model: Model) -> Result<()> {
     nix::unistd::setsid()?;
     local::socket(Agent::Codex, worker)?;
     let cwd = env::current_dir()?;
-    let (server, child) = Server::connect(cwd.to_str().context("Invalid project")?)?;
+    let (server, child) = Server::connect(cwd.to_str().context("Invalid project")?, Some(worker))?;
     let mut chat = Chat::start(server, model)?;
     let id = chat.id.clone();
     let location = worker.to_owned();

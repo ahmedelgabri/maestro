@@ -9,7 +9,9 @@ mod live;
 pub use codex::serve as serve_codex;
 mod local;
 mod model;
+mod parent;
 pub use model::Model;
+pub use parent::serve as serve_tools;
 mod skills;
 pub use skills::{invocation, skills};
 
@@ -45,6 +47,7 @@ pub enum Action {
         skill: Option<String>,
     },
     Abort,
+    ParentContext,
     Watch,
     Review(String),
     Transcript(usize),
@@ -345,6 +348,7 @@ fn can_end(response: &Value, id: &str, failed: bool) -> Result<bool> {
 type PiPrompt = Arc<Mutex<Option<(String, UnixStream)>>>;
 
 struct Rpc {
+    agent_pid: u32,
     stdin: Arc<Mutex<ChildStdin>>,
     responses: mpsc::Receiver<(Value, bool)>,
     sequence: u64,
@@ -418,6 +422,13 @@ impl Rpc {
         }
         let action: Action = receive(&mut stream)?;
         match action {
+            Action::ParentContext => {
+                let allowed = parent::enabled()
+                    && status.state != "disconnected"
+                    && status.model.is_some()
+                    && parent::authorize(stream.get_ref(), self.agent_pid).is_ok();
+                send(stream.get_mut(), &allowed)?;
+            }
             Action::Watch => self.live.subscribe(stream.into_inner()),
             Action::Review(ticket) => send(stream.get_mut(), &self.live.review(&ticket))?,
             Action::Decide { ticket, choice } => {
@@ -695,7 +706,11 @@ pub fn serve(id: &str) -> Result<()> {
     // A terminal hangup must not terminate a chat after its TUI has exited.
     nix::unistd::setsid()?;
     ensure!(crate::is_conversation_id(id), "Invalid worker ID");
-    let mut child = Command::new("pi")
+    let mut command = Command::new("pi");
+    if parent::enabled() {
+        parent::pi(&mut command, id)?;
+    }
+    let mut child = command
         .args(["--mode", "rpc", "--session-id", id])
         .env_remove("OSC7577_TOKEN")
         .stdin(Stdio::piped())
@@ -707,6 +722,7 @@ pub fn serve(id: &str) -> Result<()> {
     let (tx, responses) = mpsc::channel();
     let live = live::Broadcast::default();
     let mut rpc = Rpc {
+        agent_pid: child.id(),
         stdin,
         responses,
         live: live.clone(),

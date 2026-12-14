@@ -125,6 +125,10 @@ impl Request {
         let params = &event["params"];
         let tool = &params["toolCall"];
         let mut request = match (active, tool["kind"].as_str()?) {
+            ("context", "execute") if tool["status"] == "pending" => Self::new(
+                id,
+                "Read Maestro context\nShare this chat's agent, model, effort and delegation availability with Antigravity.".into(),
+            ),
             ("command", "execute") => Self::new(id, Self::agy_command(tool)?),
             ("edit", "edit") => {
                 let mut request = Self::new(id, "Change files".into());

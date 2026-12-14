@@ -69,6 +69,14 @@ Keep a draft independent of a running agent. Once attached, bind the chat to the
 5. **Return.** Deliver an attributed outcome and the intended result, not raw events, to the verified parent through a supported tool result or notification. Treat child text as untrusted data, not authority. If the parent is busy or unavailable, keep the result pending. Never inject text into the user's composer. Track acceptance separately from completion and do not replay uncertain deliveries.
 6. **Reconnect.** Recover relationships and delivery status from durable Maestro state and reconcile against native agent state. Restore drafts and reading positions separately. Never infer success from process exit or idle status alone.
 
+### Read-only parent tool probe
+
+New local workers launched with `MAESTRO_AGENT_TOOLS=1` expose a development probe, not delegation. Ordinary chats and catalog lookups do not register it. The probe returns the current chat's agent, selected model and effort, and reports delegation as unavailable. It accepts no target or task. It cannot start a child or send a prompt.
+
+Claude Code, Codex and Antigravity use per-process or per-session stdio MCP. Pi uses a constrained CLI command through its existing shell tool. Do not enable a disabled shell, change profile files or bypass native approvals. The helper verifies the worker is the parent of its agent, and the worker checks the Unix peer's UID and direct parent against its own agent process. This identifies a process relationship only. It does not establish that a model requested an action, that the user authorized it or that a child can enforce inherited access.
+
+Antigravity classifies MCP calls and shell commands as `execute`. For the probe, require the same active tool ID and session, `call_mcp_tool`, the server registered for this worker, and the `context` tool with empty arguments in both `args` and `rawInput`. Show the data to be shared in the existing one-time review. Decline by default and revoke the ticket on revision. Do not extend this approval to any other MCP tool.
+
 ### Proof required before enabling delegation
 
 Prompt RPC alone does not give Pi a callable Maestro tool. Verify a session-scoped integration, such as a tool exposed over stdio or a constrained CLI, without changing user or project configuration. Demonstrate that the selected agent can invoke it, that a child cannot claim another parent, and that results reach the parent even when the TUI closes. If a capability cannot be established, leave it unavailable and document the gap. Do not substitute terminal input, an HTTP service or a hidden planning model.

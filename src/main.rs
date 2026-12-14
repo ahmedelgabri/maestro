@@ -35,6 +35,12 @@ enum Command {
     #[command(hide = true)]
     PiWorker { id: String },
     #[command(hide = true)]
+    AgentTools {
+        socket: std::path::PathBuf,
+        #[arg(long)]
+        context: bool,
+    },
+    #[command(hide = true)]
     ModelWorker {
         #[arg(value_enum)]
         agent: Agent,
@@ -277,6 +283,9 @@ fn run(cli: Cli) -> io::Result<()> {
                 _ => Err(anyhow::anyhow!("Unsupported worker")),
             }
             .map_err(io::Error::other);
+        }
+        Some(Command::AgentTools { socket, context }) => {
+            return managed::serve_tools(socket, *context).map_err(io::Error::other);
         }
         Some(Command::PiWorker { id }) => {
             return managed::serve(id).map_err(io::Error::other);

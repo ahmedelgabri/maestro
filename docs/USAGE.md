@@ -110,7 +110,7 @@ A waiting worker appears as **blocked** in `ma ls` and under **Needs you** in `/
 | Pi | Extension confirmations and selections, including native choices and timeouts. Pi itself does not ask before every tool call. |
 | Claude Code | Bash, Read, Edit and Write. Decline or allow once. Edits show the proposed replacements. Writes show the new file contents, not a comparison with the current file. |
 | Codex | Command and network approvals, plus file changes with a matching proposed patch. Session approval is offered where supported by the native request. |
-| Antigravity | Commands and edits with a matching active tool and explicit one-time choices. Edits require structured diffs for every proposed change. Other requests are cancelled. |
+| Antigravity | Commands and edits with a matching active tool and explicit one-time choices. Edits require structured diffs for every proposed change. With the [development probe](CONTRACT.md#read-only-parent-tool-probe) enabled, Ctrl+G can also review a request to read this chat’s agent, model, effort and delegation availability. Other requests are cancelled. |
 
 Unsupported requests, including free-form dialogs, broader permission grants and unverified patches, are rejected rather than approved. These controls require a worker started with approval support. Pi dialogs were verified with a real extension and Claude Code with a live Write approval. A live Codex command request offered **Cancel turn** and **Allow once**. The command ran only after **Allow once** was selected.
 

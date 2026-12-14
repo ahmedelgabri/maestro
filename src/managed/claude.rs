@@ -192,6 +192,12 @@ impl Chat {
         let plugins = skill_plugins(&mut command, cwd)?;
         if let Some(model) = model {
             command.args(["--model", &model.id, "--permission-prompt-tool", "stdio"]);
+            if super::parent::enabled() {
+                let (name, spec) = super::parent::config(Agent::Claude, id)?;
+                command
+                    .arg("--mcp-config")
+                    .arg(json!({"mcpServers":{(name):spec}}).to_string());
+            }
         } else {
             command.arg("--no-session-persistence");
         }
@@ -204,6 +210,7 @@ impl Chat {
         let (tx, responses) = mpsc::channel();
         let live = Broadcast::default();
         let rpc = Rpc {
+            agent_pid: child.id(),
             stdin: Arc::new(Mutex::new(child.stdin.take().unwrap())),
             responses,
             sequence: 0,

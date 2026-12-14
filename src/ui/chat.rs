@@ -310,6 +310,7 @@ impl Chat {
             Action::Models
             | Action::Skills
             | Action::Watch
+            | Action::ParentContext
             | Action::Decide { .. }
             | Action::Transcript(_)
             | Action::Review(_) => unreachable!("Not a write"),
