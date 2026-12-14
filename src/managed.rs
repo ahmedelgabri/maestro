@@ -17,6 +17,10 @@ pub use permission::{Permission, Permissions};
 mod skills;
 pub use skills::{invocation, skills};
 
+// Keep child workspaces unreachable from agents until access limits and result delivery are verified.
+#[cfg(test)]
+mod workspace;
+
 pub use live::{Preview, Watch};
 
 use local::verified_channel;

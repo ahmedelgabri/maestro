@@ -149,7 +149,7 @@ fn saved_trust(cwd: &Path) -> Result<bool> {
             if let Some(accepted) = project["hasTrustDialogAccepted"].as_bool() {
                 return Ok(accepted);
             }
-            if dir.join(".git").try_exists()? {
+            if dir.join(".jj").try_exists()? || dir.join(".git").try_exists()? {
                 break;
             }
         }

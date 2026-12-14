@@ -440,10 +440,13 @@ try:
         # A parent trust decision must not enable a nested checkout's hooks.
         config = pathlib.Path(os.environ["CLAUDE_CONFIG_DIR"]) / ".claude.json"
         config.write_text(json.dumps({"projects": {str(pathlib.Path.cwd().parent): {"hasTrustDialogAccepted": True}}}))
-        pathlib.Path(".git").mkdir()
-        expect("· Agent", b"/agent\r")
-        expect("Trust this project with Claude Code?", b"claude\r")
-        expect("Write a prompt", b"trust\r")
+        for marker in (".git", ".jj"):
+            pathlib.Path(marker).mkdir()
+            expect("· Agent", b"/agent\r")
+            expect("Trust this project with Claude Code?", b"claude\r")
+            expect("Write a prompt", b"trust\r")
+            if marker == ".git":
+                pathlib.Path(marker).rmdir()
         assert not list(config.parent.glob("projects/*/*.jsonl"))
         # When both paths resolve to one skill, Claude can list only its native name.
         skills_dir = config.parent / "skills"

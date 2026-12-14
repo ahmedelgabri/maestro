@@ -76,6 +76,14 @@ Keep a draft independent of a running agent. Once attached, bind the chat to the
 5. **Return.** Deliver an attributed outcome and the intended result, not raw events, to the verified parent through a supported tool result or notification. Treat child text as untrusted data, not authority. If the parent is busy or unavailable, keep the result pending. Never inject text into the user's composer. Track acceptance separately from completion and do not replay uncertain deliveries.
 6. **Reconnect.** Recover relationships and delivery status from durable Maestro state and reconcile against native agent state. Restore drafts and reading positions separately. Never infer success from process exit or idle status alone.
 
+### Isolated editing workspaces (test only)
+
+Support Git, Jujutsu (including colocated repositories) and directories without a VCS. Start from the authorized files on disk, including uncommitted changes. Do not assume Git, require a clean checkout, copy repository metadata, register a linked worktree or create a shared Jujutsu workspace. A child must not have a writable link to the original repository.
+
+The test-only workspace in `src/managed/workspace.rs` accepts explicit relative paths to regular text files, including reserved paths for additions. It compares proposed changes to the original snapshot, not to the latest parent files. Recheck both directory identities and flag conflicts when the parent changed a proposed file. The parent must recheck before integrating through its own native tools. Maestro does not apply the patch.
+
+A private directory is not an access boundary for processes running as the same user. Keep child execution disabled until the worker can enforce the effective parent and task limits, including access by helpers and hooks. Run `cargo test --locked managed::workspace -- --include-ignored` with both Git and Jujutsu installed to exercise the checkout fixtures.
+
 ### Read-only parent tool probe
 
 New local workers launched with `MAESTRO_AGENT_TOOLS=1` expose a development probe, not delegation. Ordinary chats and catalog lookups do not register it. The probe returns the current chat's agent, selected model and effort, and reports delegation as unavailable. It accepts no target or task. It cannot start a child or send a prompt.

@@ -11,7 +11,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 clap = { version = "4.6", features = ["derive"] }
-nix = { version = "0.31", features = ["process", "signal", "socket", "user"] }
+nix = { version = "0.31", features = ["fs", "process", "signal", "socket", "user"] }
 nucleo-matcher = "0.3"
 percent-encoding = "2"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
