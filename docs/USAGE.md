@@ -176,6 +176,8 @@ Stars and tags stay in Maestro. They follow the host, agent and conversation UUI
 
 Normal chats have no delegation tools. For the opt-in development path, see the [scope and verification requirements](CONTRACT.md#experimental-delegation-tools). It can share files with other providers and incur charges. Use only disposable, trusted projects. Manual `/spawn` is not available.
 
+A native approval for a Maestro tool is separate from launch consent. Use **Ctrl+G** in the parent to review the proposed action. The only choices for these tools are **Decline** and **Allow once**. Codex support for these approvals has not yet been verified on a live model turn.
+
 When a child starts, **Workers** appears above the composer. Press **Esc**, then **w** to collapse or expand it. Press **i** to resume typing. Narrow terminals show a summary. For a child waiting on native approval, open that worker in `/agents` and press **Ctrl+G**. For a launch or Claude workspace trust request, use **Ctrl+G** in the parent chat. Both default to **Decline**.
 
 **Result pending** means the parent has not collected the result. **Delivery unknown** means the result has been claimed but not acknowledged. Maestro does not resend it. Quitting the interface leaves the workers running. Do not end the parent while children are active. Stopping the parent worker can leave children running independently and prevent cleanup or delivery.

@@ -18,6 +18,9 @@ pub(super) fn enabled() -> bool {
     env::var("MAESTRO_AGENT_TOOLS").is_ok_and(|value| value == "1")
 }
 
+pub(super) const CONTEXT_INPUT: &str =
+    "Maestro context takes no arguments. Use {} without a request field.";
+
 pub(super) struct Registered {
     pub name: String,
     pub scope: Option<tools::Scope>,
@@ -39,16 +42,17 @@ impl Registered {
     }
 }
 
-pub(super) fn config(agent: Agent, worker: &str) -> Result<(String, Value)> {
+pub(super) fn config(agent: Agent, worker: &str) -> Result<(Registered, Value)> {
     let path = local::socket(agent, worker)?;
     // A fixed server name could merge with a native server's configuration.
     let name = format!("maestro_{}", &worker[..8]);
     let mut args = vec![json!("agent-tools"), json!(path)];
-    if tools::Scope::load().is_some() {
+    let scope = tools::Scope::load();
+    if scope.is_some() {
         args.push(json!("--tasks"));
     }
     let spec = json!({"command":env::current_exe()?, "args":args});
-    Ok((name, spec))
+    Ok((Registered { name, scope }, spec))
 }
 
 pub(super) fn pi(command: &mut Command, worker: &str) -> Result<()> {
@@ -168,7 +172,7 @@ fn reply(
         "ping" => json!({}),
         "tools/list" if *ready => {
             let mut catalog = vec![json!({
-                "name":"context","description":"Inspect this Maestro chat's agent, model, effort and authorized delegation scope before delegating.",
+                "name":"context","description":format!("Inspect this chat's agent, model, effort and delegation scope. {CONTEXT_INPUT}"),
                 "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
                 "annotations":{"readOnlyHint":true}
             })];
@@ -179,7 +183,12 @@ fn reply(
         }
         "tools/call" if *ready => {
             if !valid(params, tasks) {
-                return Some(error(-32602, "Invalid Maestro tool or arguments"));
+                let message = if params["name"] == "context" {
+                    CONTEXT_INPUT
+                } else {
+                    "Invalid Maestro tool or arguments"
+                };
+                return Some(error(-32602, message));
             }
             let (text, failed) = match call() {
                 Ok(data) => (data.to_string(), data.get("error").is_some()),
@@ -251,6 +260,15 @@ mod tests {
                 .is_object()
         );
         let mut other = request.clone();
+        other["params"]["arguments"] = json!({"request":{}});
+        let invalid = reply(&other, &mut ready, true, denied).unwrap();
+        assert_eq!(invalid["error"]["code"], -32602);
+        assert!(
+            invalid["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("no arguments")
+        );
         other["params"]["arguments"] = json!({"parent":"unrelated"});
         reject(&other, &mut ready);
         other["params"] = json!({"name":"delegate"});

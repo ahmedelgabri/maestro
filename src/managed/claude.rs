@@ -226,14 +226,11 @@ impl Chat {
                 ]);
             }
             if super::parent::enabled() {
-                let (name, spec) = super::parent::config(Agent::Claude, id)?;
+                let (server, spec) = super::parent::config(Agent::Claude, id)?;
                 command
                     .arg("--mcp-config")
-                    .arg(json!({"mcpServers":{(&name):spec}}).to_string());
-                registered = Some(super::parent::Registered {
-                    name,
-                    scope: super::task::tools::Scope::load(),
-                });
+                    .arg(json!({"mcpServers":{(&server.name):spec}}).to_string());
+                registered = Some(server);
             }
         } else {
             command.arg("--no-session-persistence");
@@ -293,11 +290,7 @@ impl Chat {
                         live.enqueue(request);
                     } else if let Some(stdin) = stdin.upgrade() {
                         live.unsupported();
-                        let response = if event["request"]["subtype"] == "can_use_tool" {
-                            json!({"subtype":"success","request_id":event["request_id"],"response":{"behavior":"deny","message":"Unsupported permission request"}})
-                        } else {
-                            json!({"subtype":"error","request_id":event["request_id"],"error":"Unsupported request"})
-                        };
+                        let response = denied_request(&event, registered.as_ref());
                         send(
                             &mut *stdin.lock().unwrap(),
                             &json!({"type":"control_response","response":response}),
@@ -522,6 +515,24 @@ impl Chat {
     }
 }
 
+fn denied_request(event: &Value, registered: Option<&super::parent::Registered>) -> Value {
+    let id = &event["request_id"];
+    let request = &event["request"];
+    if request["subtype"] != "can_use_tool" {
+        return json!({"subtype":"error","request_id":id,"error":"Unsupported request"});
+    }
+    // Claude asks the host before forwarding arguments to the MCP server.
+    let message = if registered
+        .is_some_and(|s| request["tool_name"] == format!("mcp__{}__context", s.name))
+        && request["input"] != json!({})
+    {
+        super::parent::CONTEXT_INPUT
+    } else {
+        "Unsupported permission request"
+    };
+    json!({"subtype":"success","request_id":id,"response":{"behavior":"deny","message":message}})
+}
+
 fn lookup(cwd: &str, approval: Option<&ClaudeWorkspace>) -> Result<(Vec<Model>, Vec<Skill>)> {
     let (chat, mut child, _) = Chat::start(
         cwd,
@@ -545,6 +556,29 @@ pub(super) fn models(cwd: &str, approval: Option<&ClaudeWorkspace>) -> Result<Ve
 
 pub(super) fn skills(cwd: &str, approval: Option<&ClaudeWorkspace>) -> Result<Vec<Skill>> {
     Ok(lookup(cwd, approval)?.1)
+}
+
+#[test]
+fn malformed_context_input_is_denied_before_the_mcp_call() {
+    let server = super::parent::Registered {
+        name: "maestro_test".into(),
+        scope: None,
+    };
+    let mut event = json!({"request_id":"one","request":{
+        "subtype":"can_use_tool","tool_name":"mcp__maestro_test__context","input":{"request":{}}
+    }});
+    assert!(super::approval::Request::claude(&event, Some(&server)).is_none());
+    let denial = denied_request(&event, Some(&server));
+    assert_eq!(denial["response"]["behavior"], "deny");
+    assert_eq!(denial["response"]["message"], super::parent::CONTEXT_INPUT);
+    assert_ne!(denied_request(&event, None), denial);
+    event["request"]["input"] = json!({});
+    let valid = super::approval::Request::claude(&event, Some(&server)).unwrap();
+    assert_eq!(valid.review.choices, ["Decline", "Allow once"]);
+    assert_eq!(
+        valid.replies[1]["response"]["response"]["updatedInput"],
+        json!({})
+    );
 }
 
 pub fn serve(id: &str, model: Model) -> Result<()> {

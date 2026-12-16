@@ -626,12 +626,9 @@ impl Chat {
         );
         let mut servers = Vec::new();
         if super::parent::enabled() {
-            let (name, mut spec) = super::parent::config(Agent::Antigravity, worker)?;
-            spec["name"] = json!(name);
-            self.state.lock().unwrap().registered = Some(super::parent::Registered {
-                name,
-                scope: super::task::tools::Scope::load(),
-            });
+            let (server, mut spec) = super::parent::config(Agent::Antigravity, worker)?;
+            spec["name"] = json!(server.name);
+            self.state.lock().unwrap().registered = Some(server);
             spec["env"] = json!([]);
             servers.push(spec);
         }

@@ -261,6 +261,30 @@ impl Request {
         }
     }
 
+    pub fn codex_mcp(event: &Value, server: &super::parent::Registered) -> Option<Self> {
+        let id = &event["id"];
+        let params = &event["params"];
+        let meta = &params["_meta"];
+        if (!id.is_i64() && !id.is_string())
+            || params["serverName"] != server.name
+            || !params["environmentId"].is_null()
+            || params["mode"] != "form"
+            || params["requestedSchema"] != json!({"type":"object","properties":{}})
+            || meta["codex_approval_kind"] != "mcp_tool_call"
+            || !meta["source"].is_null()
+            || !meta["codex_requires_user_input"].is_null()
+        {
+            return None;
+        }
+        // Display the validated arguments, never the server's message or abbreviated fields.
+        let details = server.review(field(meta, "tool_name")?, &meta["tool_params"])?;
+        let mut request = Self::new(id, details);
+        for (choice, action) in [("Decline", "decline"), ("Allow once", "accept")] {
+            request.option(choice, json!({"id":id,"result":{"action":action}}));
+        }
+        Some(request)
+    }
+
     pub fn codex(event: &Value, changes: Option<&Value>) -> Option<Self> {
         let id = &event["id"];
         if !id.is_i64() && !id.is_string() {

@@ -21,6 +21,7 @@ use crate::{Agent, is_conversation_id};
 
 #[derive(Default)]
 struct Approvals {
+    registered: Option<super::parent::Registered>,
     turn: Option<String>,
     patches: HashMap<String, Value>,
 }
@@ -30,6 +31,10 @@ impl Approvals {
         let params = &event["params"];
         if params["threadId"] != *thread? || params["turnId"] != *self.turn.as_ref()? {
             return None;
+        }
+        // Codex correlates MCP approvals by request ID, not by tool item ID.
+        if event["method"] == "mcpServer/elicitation/request" {
+            return super::approval::Request::codex_mcp(event, self.registered.as_ref()?);
         }
         let changes = self.patches.get(params["itemId"].as_str()?);
         super::approval::Request::codex(event, changes)
@@ -142,15 +147,18 @@ impl Server {
     fn connect(cwd: &str, worker: Option<&str>) -> Result<(Self, Child)> {
         let mut command = Command::new("codex");
         command.args(["app-server", "--stdio"]);
+        let mut approvals = Approvals::default();
         if let Some(worker) = worker
             && super::parent::enabled()
         {
-            let (name, spec) = super::parent::config(Agent::Codex, worker)?;
+            let (server, spec) = super::parent::config(Agent::Codex, worker)?;
             for field in ["command", "args"] {
-                command
-                    .arg("-c")
-                    .arg(format!("mcp_servers.{name}.{field}={}", spec[field]));
+                command.arg("-c").arg(format!(
+                    "mcp_servers.{}.{field}={}",
+                    server.name, spec[field]
+                ));
             }
+            approvals.registered = Some(server);
         }
         let mut child = command
             .current_dir(cwd)
@@ -182,7 +190,6 @@ impl Server {
         let id = server.thread.clone();
         thread::spawn(move || -> Result<()> {
             let mut failed = false;
-            let mut approvals = Approvals::default();
             for line in output.lines() {
                 let event: Value = serde_json::from_str(&line?)?;
                 if event.get("method").is_none() {
@@ -495,6 +502,81 @@ pub fn serve(worker: &str, model: Model) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_maestro_approval_uses_the_native_request_not_an_item_id() {
+        let thread = String::from("thread");
+        let live = Broadcast::default();
+        let mut approvals = Approvals::default();
+        approvals.observe(
+            &live,
+            &json!({"method":"turn/started","params":{"turn":{"id":"turn"}}}),
+        );
+        let args = json!({"request": uuid::Uuid::new_v4().to_string(), "agent":"pi",
+            "access":"review","files":["example"],"task":"Check example"});
+        let event = json!({"id":8, "method":"mcpServer/elicitation/request","params":{
+            "threadId":"thread", "turnId":"turn", "serverName":"maestro_test",
+            "mode":"form","message":"Untrusted display text",
+            "requestedSchema":{"type":"object","properties":{}},
+            "_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"delegate",
+                "tool_params":args,"persist":["session","always"]}
+        }});
+        assert!(approvals.request(&event, Some(&thread)).is_none());
+        approvals.registered = Some(crate::managed::parent::Registered {
+            name: "maestro_test".into(),
+            scope: Some(
+                serde_json::from_value(json!({"project":"/project",
+                "models":{"pi":{"provider":"offline","id":"test"}},"files":["example"]}))
+                .unwrap(),
+            ),
+        });
+        let request = approvals
+            .request(&event, Some(&thread))
+            .expect("registered Maestro call");
+        assert_eq!(request.review.choices, ["Decline", "Allow once"]);
+        assert!(request.review.details.contains("Check example"));
+        assert!(!request.review.details.contains("Untrusted"));
+        let ticket = request.ticket.clone();
+        live.enqueue(request);
+        approvals.observe(
+            &live,
+            &json!({"method":"serverRequest/resolved","params":{"requestId":8}}),
+        );
+        assert!(live.answer(&ticket, 1).is_none());
+        for (choice, action) in ["decline", "accept"].into_iter().enumerate() {
+            let request = approvals.request(&event, Some(&thread)).unwrap();
+            let ticket = request.ticket.clone();
+            live.enqueue(request);
+            assert_eq!(
+                live.answer(&ticket, choice),
+                Some(json!({"id":8,"result":{"action":action}}))
+            );
+            assert!(live.answer(&ticket, choice).is_none());
+        }
+        for (path, value) in [
+            ("/params/turnId", json!("old")),
+            ("/params/threadId", json!("other")),
+            ("/params/serverName", json!("other")),
+            ("/params/mode", json!("url")),
+            (
+                "/params/requestedSchema/properties",
+                json!({"token":{"type":"string"}}),
+            ),
+            (
+                "/params/_meta/codex_approval_kind",
+                json!("tool_suggestion"),
+            ),
+            ("/params/_meta/tool_name", json!("other")),
+            ("/params/_meta/tool_params/files", json!(["private"])),
+        ] {
+            let mut changed = event.clone();
+            *changed.pointer_mut(path).unwrap() = value;
+            assert!(
+                approvals.request(&changed, Some(&thread)).is_none(),
+                "{path}"
+            );
+        }
+    }
 
     #[test]
     fn codex_approval_matches_thread_turn_patch_and_request() {
