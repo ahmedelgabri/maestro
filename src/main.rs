@@ -38,11 +38,7 @@ enum Command {
     AgentTools {
         socket: std::path::PathBuf,
         #[arg(long)]
-        context: bool,
-        #[arg(long)]
         tasks: bool,
-        #[arg(long)]
-        call: bool,
     },
     #[command(hide = true)]
     ModelWorker {
@@ -289,13 +285,8 @@ fn run(cli: Cli) -> io::Result<()> {
             }
             .map_err(io::Error::other);
         }
-        Some(Command::AgentTools {
-            socket,
-            context,
-            tasks,
-            call,
-        }) => {
-            return managed::serve_tools(socket, *context, *tasks, *call).map_err(io::Error::other);
+        Some(Command::AgentTools { socket, tasks }) => {
+            return managed::serve_tools(socket, *tasks).map_err(io::Error::other);
         }
         Some(Command::PiWorker { id }) => {
             return managed::serve(id).map_err(io::Error::other);

@@ -120,7 +120,7 @@ Use `/permissions` or **Ctrl+P** in a draft or idle chat with Claude Code, Codex
 
 ## Agreed delegation behavior (experimental)
 
-- The parent can call a scoped tool from the conversation. The development configuration fixes one model per allowed agent. Guided single-child reviews passed with Pi and Antigravity as parents. The two-reviewer conversation still needs verification. The planned `/spawn` shortcut will let the user choose an agent, model, effort and task explicitly.
+- The parent can call a scoped tool from the conversation. The development configuration fixes one model per allowed agent. Guided single-child reviews passed with each agent as parent and child before Pi switched to MCP. Live Pi delegation over MCP and the two-reviewer conversation still need verification. The planned `/spawn` shortcut will let the user choose an agent, model, effort and task explicitly.
 - **Automatic** is the default for delegation. The parent can start a child within the allowed scope without a separate Maestro confirmation. **Ask first** prompts before each parent-requested launch and defaults to Decline. Submitting `/spawn` counts as consent for that task in either mode.
 - Children inherit the parent's native permission mode where supported. A child can edit when the task and both agents' permissions allow it. Do not ask for a second approval just because a child can edit. Keep native trust and permission prompts, including stricter rules on the child.
 - Editing children work on private copies of authorized files. They return proposed changes to the parent, not commits to the user's repository. If the parent's file changed in the meantime, flag the conflict. The parent integrates changes with its own tools and permission checks.

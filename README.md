@@ -4,7 +4,7 @@
 
 Maestro (`ma`) is a terminal interface for Pi, Claude Code, Codex and Antigravity. Start a chat in a project, switch models mid-conversation, review edits and come back to a running agent after closing the terminal.
 
-Each agent uses its own credentials, tools, permissions and conversation history. You can run several chats at once. Delegation is off by default. The [opt-in development tools](docs/CONTRACT.md#experimental-delegation-tools) can launch real local agents and incur model charges. Guided single-child reviews have worked with Pi and Antigravity as parents. Delegation across all four agents is not yet verified.
+Each agent uses its own credentials, tools, permissions and conversation history. You can run several chats at once. Delegation is off by default. The [opt-in development tools](docs/CONTRACT.md#experimental-delegation-tools) can launch real local agents and incur model charges. Pi’s new MCP integration has only been tested offline. Delegating to two reviewers from a plain-language request is still unverified.
 
 ## Run from source
 

@@ -1,19 +1,20 @@
 use std::{
-    env,
+    env, fs,
     io::{self, BufRead, BufReader, Write},
-    os::unix::net::UnixStream,
+    os::unix::{fs::PermissionsExt, net::UnixStream},
     path::Path,
     process::Command,
+    time::Duration,
 };
 
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
+use tempfile::TempDir;
 
 use super::{Action, Status, TIMEOUT, local, receive, send, task::tools};
 use crate::Agent;
 
-// Do not change tool catalogs or system prompts for ordinary chats while
-// delegation and native permission handling are still being verified.
+const TASK_TIMEOUT: Duration = Duration::from_secs(220);
 pub(super) fn enabled() -> bool {
     env::var("MAESTRO_AGENT_TOOLS").is_ok_and(|value| value == "1")
 }
@@ -55,27 +56,25 @@ pub(super) fn config(agent: Agent, worker: &str) -> Result<(Registered, Value)> 
     Ok((Registered { name, scope }, spec))
 }
 
-pub(super) fn pi(command: &mut Command, worker: &str) -> Result<()> {
-    // Pi has no per-session MCP config flag. Use its normal shell tool without
-    // enabling shell access or modifying the user's agent directory.
-    let mut instruction = String::from(concat!(
-        "If asked about this Maestro chat's agent, model or effort and bash is available, run exactly: ",
-        r#"exec "$MAESTRO_BIN" agent-tools "$MAESTRO_SOCKET" --context"#,
-    ));
-    if tools::Scope::load().is_some() {
-        instruction.push_str(r#"
-For requested delegation, check --context first. Use bash to call each Maestro tool with a single JSON line on stdin using a quoted heredoc, e.g.
-exec "$MAESTRO_BIN" agent-tools "$MAESTRO_SOCKET" --call <<'MAESTRO'
-{"name":"collect","arguments":{"request":"<uuid>"}}
-MAESTRO
-Tools: "#);
-        instruction.push_str(&json!(tools::catalog()).to_string());
+pub(super) fn pi(command: &mut Command, worker: &str) -> Result<Option<TempDir>> {
+    if !enabled() || env::var_os("MAESTRO_TASK_WORKER").is_some() {
+        return Ok(None);
     }
-    command
-        .env("MAESTRO_BIN", env::current_exe()?)
-        .env("MAESTRO_SOCKET", local::socket(Agent::Pi, worker)?)
-        .args(["--append-system-prompt", &instruction]);
-    Ok(())
+    let (server, mut config) = config(Agent::Pi, worker)?;
+    // Allow time for both launch consent and workspace trust before Pi times out.
+    config["timeout"] = json!((TASK_TIMEOUT + TIMEOUT).as_secs());
+    let dir = tempfile::Builder::new()
+        .prefix("ma-pi-")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()?;
+    let extension = dir.path().join("maestro.ts");
+    fs::write(&extension, include_str!("maestro.ts"))?;
+    fs::write(
+        dir.path().join("server.json"),
+        serde_json::to_vec(&json!({"name":server.name,"config":config}))?,
+    )?;
+    command.arg("--extension").arg(extension);
+    Ok(Some(dir))
 }
 
 #[cfg(target_os = "macos")]
@@ -122,9 +121,7 @@ fn invoke(socket: &Path, params: &Value) -> Result<Value> {
     if params["name"] == "context" {
         send(stream.get_mut(), &Action::ParentContext)?;
     } else {
-        stream
-            .get_ref()
-            .set_read_timeout(Some(std::time::Duration::from_secs(220)))?;
+        stream.get_ref().set_read_timeout(Some(TASK_TIMEOUT))?;
         send(stream.get_mut(), &Action::ParentTool(params.clone()))?;
     }
     let response: Value = receive(&mut stream)?;
@@ -201,16 +198,8 @@ fn reply(
     Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
 }
 
-pub fn serve(socket: &Path, once: bool, tasks: bool, call: bool) -> Result<()> {
+pub fn serve(socket: &Path, tasks: bool) -> Result<()> {
     let mut out = io::stdout().lock();
-    if once {
-        return send(&mut out, &invoke(socket, &json!({"name":"context"}))?);
-    }
-    if call {
-        let params: Value = receive(&mut io::stdin().lock())?;
-        ensure!(valid(&params, true), "Invalid tool or arguments");
-        return send(&mut out, &invoke(socket, &params)?);
-    }
     let mut ready = false;
     for line in io::stdin().lock().lines() {
         let request: Value = serde_json::from_str(&line?)?;

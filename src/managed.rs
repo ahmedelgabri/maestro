@@ -836,9 +836,8 @@ pub fn serve(id: &str) -> Result<()> {
             "bash,edit,write,codemode,tool_search,mcp__*",
         ]);
     }
-    if parent::enabled() {
-        parent::pi(&mut command, id)?;
-    }
+    // Pi reloads extensions from disk for the lifetime of the worker.
+    let _extension = parent::pi(&mut command, id)?;
     let mut child = command
         .args(["--mode", "rpc", "--session-id", id])
         .env_remove("OSC7577_TOKEN")

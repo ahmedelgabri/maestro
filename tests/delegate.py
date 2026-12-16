@@ -2,36 +2,12 @@
 import json
 import os
 from pathlib import Path
-import select
-import shlex
-import shutil
 import socket
 import sqlite3
 import subprocess
 import sys
 import time
 import uuid
-
-
-def forward():
-    # Keep the real Pi process as the worker's direct child. Feed an explicit
-    # native bash RPC alongside Maestro's commands; never fabricate a reply.
-    pi = os.environ["TEST_PI"]
-    if "MAESTRO_TASK_WORKER" not in os.environ:
-        read, write = os.pipe()
-        if not os.fork():
-            os.close(read)
-            with open(os.environ["TEST_FIFO"], "rb", buffering=0) as fifo:
-                while True:
-                    for source in select.select([0, fifo.fileno()], [], [])[0]:
-                        data = os.read(source, 65536)
-                        if not data:
-                            os._exit(0)
-                        os.write(write, data)
-        os.close(write)
-        os.dup2(read, 0)
-        os.close(read)
-    os.execv(pi, [pi, *sys.argv[2:]])
 
 
 def action(path, command=None):
@@ -48,22 +24,19 @@ def action(path, command=None):
             return json.loads(reader.readline())
 
 
+def rpc(method, params):
+    key = str(uuid.uuid4())
+    message = dict(jsonrpc="2.0", id=key, method=method, params=params)
+    stream.sendall(json.dumps(message).encode() + b"\n")
+    response = json.loads(reader.readline())
+    assert response["id"] == key and "error" not in response, method
+    return response["result"]
+
+
 def tool(name, arguments):
-    reply = root / str(uuid.uuid4())
-    call = json.dumps(dict(name=name, arguments=arguments))
-    command = 'exec "$MAESTRO_BIN" agent-tools "$MAESTRO_SOCKET" --call'
-    command += f" > {shlex.quote(str(reply))} <<'END'\n{call}\nEND"
-    request = dict(type="bash", id=reply.name, command=command, excludeFromContext=True)
-    os.write(fifo, json.dumps(request).encode() + b"\n")
-    deadline = time.monotonic() + 15
-    while not reply.exists() or not reply.read_bytes().endswith(b"\n"):
-        assert time.monotonic() < deadline, name
-        time.sleep(0.05)
-    return json.loads(reply.read_text())
+    result = rpc("tools/call", dict(name=name, arguments=arguments))
+    return json.loads(result["content"][0]["text"])
 
-
-if sys.argv[1] == "--forward":
-    forward()
 
 ma = sys.argv[1]
 root = Path(os.environ["HOME"]).resolve().parent
@@ -76,27 +49,79 @@ scope = dict(project=str(Path.cwd()), files=["sample file.txt"],
              models=dict(pi=dict(provider="isolated", id="offline", effort="off")))
 test = root / "delegate"
 test.mkdir()
-program = test / "pi"
-program.write_text(f'#!/bin/sh\nexec python3 {shlex.quote(str(Path(__file__).resolve()))} --forward "$@"\n')
-program.chmod(0o700)
-pipe = test / "input"
-os.mkfifo(pipe)
-fifo = os.open(pipe, os.O_RDWR)
-env = dict(os.environ, PATH=str(test) + ":" + os.environ["PATH"], TEST_PI=shutil.which("pi"),
-           MAESTRO_DELEGATION=json.dumps(scope), TMPDIR=str(test), TEST_FIFO=str(pipe))
+# Pi RPC cannot execute a named MCP tool. Check the real provider declaration
+# and open a second stdio client to the same registered server from Pi.
+extensions = root / "pi/extensions"
+extensions.mkdir(exist_ok=True)
+(extensions / "probe.ts").write_text("""
+import { spawn } from "node:child_process"
+import { createConnection } from "node:net"
+
+export default function (pi) {
+    let checked = false
+    pi.on("before_provider_request", ({ payload }) => {
+        if (checked) return
+        checked = true
+        const [server] = pi.getMcpServers()
+        const tools = payload.tools.map(tool => tool.function.name)
+        const channel = createConnection(process.env.TEST_SOCKET)
+        const child = process.env.MAESTRO_TASK_WORKER
+        channel.write(JSON.stringify({ tools, extension: server?.extensionPath, child }) + "\\n")
+        if (child || !server) return channel.end()
+        const helper = spawn(server.config.command, server.config.args)
+        channel.pipe(helper.stdin)
+        helper.stdout.pipe(channel)
+    })
+}
+""")
+settings = root / "pi/settings.json"
+settings.write_text(json.dumps(dict(json.loads(settings.read_text()), defaultTools=["read"])))
+listener = socket.socket(socket.AF_UNIX)
+listener.settimeout(10)
+listener.bind(str(test / "probe.sock"))
+listener.listen()
+env = dict(os.environ, MAESTRO_DELEGATION=json.dumps(scope), TMPDIR=str(test),
+           TEST_SOCKET=listener.getsockname())
 worker = subprocess.check_output([ma, "new"], env=env, text=True, timeout=15).strip()
 parent = state / ("pi-" + worker.removeprefix("worker:") + ".sock")
 try:
     model = action(parent)["model"]
-    request = str(uuid.uuid4())
-    args = dict(agent="pi", task="Review the example.", access="review", files=scope["files"], request=request)
     assert action(parent, {"Prompt": dict(text="Review.", model=model, skill=None)})
+    stream, _ = listener.accept()
+    stream.settimeout(15)
+    reader = stream.makefile("rb")
+    catalog = json.loads(reader.readline())
+    names = {"context", "delegate", "collect", "acknowledge"}
+    prefix = "mcp__maestro_" + worker.removeprefix("worker:")[:8] + "__"
+    assert set(catalog["tools"]) == {"read"} | {prefix + name for name in names}, catalog
+    extension = Path(catalog["extension"])
+    assert extension.is_file() and extension.parent.stat().st_mode & 0o777 == 0o700
+    rpc("initialize", dict(protocolVersion="2025-06-18", capabilities={},
+                           clientInfo=dict(name="offline-test", version="1")))
+    stream.sendall(b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+    assert {t["name"] for t in rpc("tools/list", {})["tools"]} == names
+    assert tool("context", {})["delegation"] == dict(scope, edit=False, ask_first=False)
+    args = dict(agent="pi", task="Review the example.", access="review",
+                files=scope["files"], request=str(uuid.uuid4()))
     assert action(parent, {"ParentTool": dict(name="delegate", arguments=args)}) is False
     assert "error" in tool("delegate", dict(args, files=["AGENTS.md"]))
-    assert tool("delegate", args)["status"] == "submitted"
+    requests = [args["request"], str(uuid.uuid4())]
+    for request in requests:
+        assert tool("delegate", dict(args, request=request))["status"] == "submitted"
     assert "error" in tool("delegate", args)
     with sqlite3.connect(state / "state.sqlite3") as db:
-        child_id, = db.execute("SELECT child_worker FROM attempts WHERE task=?", (request,)).fetchone()
+        children = dict(db.execute("SELECT task,child_worker FROM attempts"))
+    assert set(children) == set(requests) and len(set(children.values())) == 2
+    observed = set()
+    for _ in children:
+        connection, _ = listener.accept()
+        with connection, connection.makefile("rb") as child_reader:
+            connection.settimeout(10)
+            child_catalog = json.loads(child_reader.readline())
+            assert child_catalog["tools"] == ["read"] and "extension" not in child_catalog
+            observed.add(child_catalog["child"])
+    assert observed == set(children.values())
+    for request, child_id in children.items():
         child = state / ("pi-" + child_id + ".sock")
         directory = Path(action(child)["cwd"])
         assert directory.parent == test and not (directory / "AGENTS.md").exists()
@@ -106,6 +131,15 @@ try:
         assert not directory.exists() and not child.exists()
         assert tool("acknowledge", dict(attempt=result["attempt"]))["status"] == "delivered"
         assert tool("collect", dict(request=request))["status"] == "delivered"
+    reader.close()
+    stream.close()
 finally:
-    os.close(fifo)
+    listener.close()
     assert action(parent.with_suffix(".stop"), "stop")
+
+# The stop reply precedes the supervisor returning and dropping the extension.
+deadline = time.monotonic() + 5
+while extension.parent.exists():
+    assert time.monotonic() < deadline, "Pi extension was not removed"
+    time.sleep(0.01)
+assert not (root / "pi/mcp.json").exists() and not Path(".pi/mcp.json").exists()
