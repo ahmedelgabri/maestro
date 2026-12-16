@@ -212,7 +212,7 @@ When a child starts, **Workers** appears above the composer. Press **Esc**, then
 
 The parent agent can check an individual task without collecting its result or ask to interrupt it. A cancellation request is not a confirmed cancellation. Check **Workers** for the outcome.
 
-The finished count includes unsuccessful turns. After Maestro confirms receipt by the parent CLI, **Complete** means the child reported doing the full task and supplied a summary. **Incomplete** means it reported a limitation or did not confirm completion. The parent gets the explanation, not a patch. Maestro asks reviewers to check line numbers or cite a symbol or snippet. It cannot verify that a child's report is accurate.
+The finished count includes unsuccessful turns. After Maestro confirms receipt by the parent CLI, **Complete** means the child reported doing the full task and supplied a summary. **Incomplete** means it reported a limitation or did not confirm completion. The parent gets the explanation, not a patch. Maestro converts recognized references to assigned files in the private copy to project-relative paths in the findings it returns to the parent. For example, a link to the private copy of `src/lib.rs` becomes `./src/lib.rs#L7` if it cited line 7. The child's saved answer is unchanged. Maestro asks reviewers to check line numbers or cite a symbol or snippet. It cannot verify that a child's report is accurate.
 
 For an editing child, **Complete** refers to work in its private copy. It does not mean the project files changed. Maestro flags conflicts in the proposed changes. The parent reviews the proposals and uses its own tools to apply edits. Check the parent’s reply and the project diff to see what changed.
 

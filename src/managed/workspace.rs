@@ -12,6 +12,7 @@ use nix::{
     fcntl::{OFlag, openat},
     sys::stat::Mode,
 };
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use tempfile::TempDir;
 
 use crate::history::worker::Change;
@@ -166,6 +167,52 @@ impl Workspace {
         self.baseline.keys().map(String::as_str).collect()
     }
 
+    // Only shorten references to files in this assignment. Keep line anchors
+    // and URL escaping, and never interpret a link as a request to read a file.
+    pub fn project_references(&self, finding: &str) -> String {
+        const ESCAPE: &percent_encoding::AsciiSet = &NON_ALPHANUMERIC
+            .remove(b'/')
+            .remove(b'.')
+            .remove(b'-')
+            .remove(b'_')
+            .remove(b'~');
+        fn cites(text: &str, path: &str) -> bool {
+            let Some(tail) = text.strip_prefix(path) else {
+                return false;
+            };
+            tail.is_empty()
+                || tail.starts_with(|c: char| c.is_whitespace() || "`)'\"]>:#,;".contains(c))
+                || tail == "."
+                || tail.starts_with(". ")
+        }
+
+        let Some(root) = self.path().to_str() else {
+            return finding.to_owned();
+        };
+        let mut text = finding.to_owned();
+        for prefix in [
+            format!("{root}/"),
+            format!("file://{}/", utf8_percent_encode(root, ESCAPE)),
+        ] {
+            let mut offsets = Vec::new();
+            for (i, _) in text.rmatch_indices(&prefix) {
+                if text[..i].ends_with(|c: char| !c.is_whitespace() && !"`('\"[<".contains(c)) {
+                    continue;
+                }
+                let rest = &text[i + prefix.len()..];
+                if self.baseline.keys().any(|path| {
+                    cites(rest, path) || cites(rest, &utf8_percent_encode(path, ESCAPE).to_string())
+                }) {
+                    offsets.push(i);
+                }
+            }
+            for i in offsets {
+                text.replace_range(i..i + prefix.len(), "./");
+            }
+        }
+        text
+    }
+
     pub fn proposals(&self) -> Result<Vec<Proposal>> {
         ensure!(
             same_directory(&self.project, &self.source)?
@@ -248,6 +295,23 @@ mod tests {
         assert_eq!(
             fs::read_to_string(source.join("src/main.rs"))?,
             "parent continued\n"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn only_assigned_file_references_use_project_paths() -> Result<()> {
+        let project = tempfile::tempdir()?;
+        let copy = Workspace::prepare(project.path(), &["src/a b.rs", "main.rs"])?;
+        let dir = copy.path().display();
+        let other = format!(
+            "{dir}/main.rs.bak {dir}/../main.rs {dir}/other https://host{dir}/main.rs {dir}/main.rs/sub"
+        );
+        let input =
+            format!("See [a](file://{dir}/src/a%20b.rs#L1) and {dir}/src/a b.rs:9.\n{other}");
+        assert_eq!(
+            copy.project_references(&input),
+            format!("See [a](./src/a%20b.rs#L1) and ./src/a b.rs:9.\n{other}")
         );
         Ok(())
     }

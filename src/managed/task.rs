@@ -344,7 +344,10 @@ impl Attempt {
                     "Review modified files"
                 );
                 let (complete, finding) = report(answer);
-                result["finding"] = json!(crate::plain_lines(finding));
+                result["finding"] = json!(
+                    self.workspace
+                        .project_references(&crate::plain_lines(finding))
+                );
                 if complete {
                     result["outcome"] = json!("completed");
                     result["proposals"] = json!(proposals);
@@ -466,17 +469,24 @@ pub(super) mod tests {
                 &db,
                 &parent,
                 request,
-                Agent::Pi,
+                agent,
                 parent.model.as_ref().unwrap(),
-                Access::Review,
-                &[],
+                Access::Edit,
+                &["example"],
             )?;
-            let mut child = worker(Agent::Pi, attempt.workspace.path());
+            let mut child = worker(agent, attempt.workspace.path());
             child.worker = attempt.worker.clone();
             attempt.bind(&db, &child)?;
             attempt.claim_prompt(&db, &child)?;
-            attempt.finish(&db, &child, Outcome::Answer("MAESTRO_COMPLETE\nverified"))?;
+            fs::write(attempt.workspace.path().join("example"), "proposal\n")?;
+            let answer = format!(
+                "MAESTRO_COMPLETE\n[Created](file://{}/example#L1)",
+                child.cwd
+            );
+            attempt.finish(&db, &child, Outcome::Answer(&answer))?;
             let result = collect(&db, &parent, request)?;
+            assert_eq!(result["finding"], "[Created](./example#L1)");
+            assert_eq!(result["proposals"][0]["kind"], "Create");
             live.expect_receipt(
                 live.active_turn(),
                 request.to_string(),
@@ -635,7 +645,11 @@ pub(super) mod tests {
             child.id = id;
             fs::write(attempt.workspace.path().join("example"), "proposal\n")?;
             fs::write(&file, "parent changed\n")?;
-            attempt.finish(&db, &child, Outcome::Answer("MAESTRO_COMPLETE\nfinding"))?;
+            let answer = format!(
+                "MAESTRO_COMPLETE\nSee [example](file://{0}/example#L7) and `{0}/example:7`.",
+                child.cwd
+            );
+            attempt.finish(&db, &child, Outcome::Answer(&answer))?;
             assert!(attempt.finish(&other, &child, Outcome::Failed).is_err());
             let key = attempt.id.clone();
             drop((db, other, attempt));
@@ -653,7 +667,10 @@ pub(super) mod tests {
             assert_eq!(result["attempt"], key);
             assert!(result.get("next").is_none());
             assert_eq!(result["outcome"], "completed");
-            assert_eq!(result["finding"], "finding");
+            assert_eq!(
+                result["finding"],
+                "See [example](./example#L7) and `./example:7`."
+            );
             assert_eq!(result["proposals"][0]["conflict"], true);
             assert!(
                 result["proposals"][0]["change"]["patch"]
