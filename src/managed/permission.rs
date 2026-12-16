@@ -39,6 +39,10 @@ impl Permission {
             && (self == actual || (self == Self::Native && actual != Self::Bypass))
     }
 
+    pub fn blocks_task_edits(self) -> bool {
+        matches!(self, Self::Plan | Self::ReadOnly | Self::Unconfirmed)
+    }
+
     pub fn label(self, agent: Agent) -> &'static str {
         match self {
             Self::Native => "Agent settings",

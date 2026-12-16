@@ -157,7 +157,8 @@ def delegation(agent, title, query):
     expect("Delegation · this chat", b"/delegation\r")
     expect("Choose at least one child model", b" \r")
     expect("Ask first", down + b" ")
-    expect(title, down * (2 + index) + b" ", timeout=12)
+    expect("Review and edit", down + b" ")
+    expect(title, down * (1 + index) + b" ", timeout=12)
     expect("Delegation · this chat", query + b"\r")
     if agent == "pi":
         expect("Low", b"e")
@@ -174,7 +175,11 @@ def spawn(agent):
     expect("Select at least one file", b"\r")
     expect("Allowed child models", b" ")
     expect("/spawn · this conversation", b"\r")
-    expect("Allowed files", down * 2 + b" ")
+    if agent == "pi":
+        expect("Allowed files", down * 2 + b" ")
+    else:
+        expect("Parent permissions prevent edits", down + b" ")
+        expect("Allowed files", down + b" ")
     expect("(1) sample file.txt", b"smpl\r")
     expect("Enter a task", b"\r")
     expect("Check the example", down + b"Check the example")

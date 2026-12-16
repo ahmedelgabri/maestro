@@ -48,7 +48,7 @@ impl Access {
             });
         }
         ensure!(
-            !matches!(mode, Some(Plan | ReadOnly)),
+            !mode.is_some_and(Permission::blocks_task_edits),
             "Editing unavailable"
         );
 

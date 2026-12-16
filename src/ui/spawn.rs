@@ -101,7 +101,17 @@ impl Editor {
                 1 => {
                     ensure!(self.scope.edit, "This chat only permits reviews.");
                     self.access = match self.access {
-                        Access::Review => Access::Edit,
+                        Access::Review => {
+                            ensure!(
+                                !self
+                                    .parent
+                                    .permissions
+                                    .as_ref()
+                                    .is_some_and(|p| p.current.blocks_task_edits()),
+                                "Parent permissions prevent edits. No task sent."
+                            );
+                            Access::Edit
+                        }
                         Access::Edit => Access::Review,
                     };
                 }

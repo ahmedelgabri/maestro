@@ -196,7 +196,7 @@ A native approval for a Maestro tool is separate from launch consent. Use **Ctrl
 
 Use **Ctrl+P** → **/spawn** to keep an existing draft. You can also type `/spawn` in an empty composer. Wait until the parent is idle.
 
-1. Use **↑/↓** to select a row. Press **Space** on **Agent** to choose an allowed agent with the model and effort set in `/delegation`. Access starts at **Review only**. Switch to **Edit** only if the chat permits edits.
+1. Use **↑/↓** to select a row. Press **Space** on **Agent** to choose an allowed agent with the model and effort set in `/delegation`. Access starts at **Review only**. Switch to **Edit** only if the chat and the parent’s current permissions allow it. In Plan or Read-only mode, the form stays on **Review only** and explains why.
 2. On **Files**, press **Space**, search and press **Enter** to toggle a file. Reopen the picker to select more files. Select at least one.
 3. On **Task**, type or paste the assignment. **Ctrl+N** inserts a newline. **Esc** discards the form. **Enter** on the form authorizes this launch, including in **Ask first** mode. Native approvals and Claude workspace trust still apply.
 4. Maestro sends only the child prompt. When the result is pending, ask the parent, for example: “Collect the pending Maestro task and summarize its findings.” That is a separate parent turn. To read the child’s answer yourself without sending another prompt, use `/workers`.
