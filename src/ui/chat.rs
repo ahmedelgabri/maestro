@@ -88,6 +88,10 @@ impl Chat {
         })
     }
 
+    pub fn children(&self) -> &[managed::workers::Worker] {
+        self.workers.as_deref().unwrap_or_default()
+    }
+
     pub fn live_ready(&mut self) -> bool {
         self.watch.as_mut().is_some_and(Watch::ready)
     }
@@ -125,6 +129,7 @@ impl Chat {
             return Ok(());
         };
         self.target.state.clone_from(&sessions[i].state);
+        self.target.group.clone_from(&sessions[i].group);
         self.target.model.clone_from(&sessions[i].model);
         self.target.permissions.clone_from(&sessions[i].permissions);
         match history {
@@ -196,7 +201,7 @@ impl Chat {
         Ok(())
     }
 
-    fn idle(&self) -> bool {
+    pub fn idle(&self) -> bool {
         !self.pending() && matches!(self.state(), "idle" | "error" | "no model")
     }
 
@@ -362,6 +367,8 @@ impl Chat {
             | Action::Watch
             | Action::ParentContext
             | Action::ParentTool(_)
+            | Action::TaskOptions(_)
+            | Action::Spawn(_)
             | Action::CancelTask
             | Action::TaskResult
             | Action::Decide { .. }

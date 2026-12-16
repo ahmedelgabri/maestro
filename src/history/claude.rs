@@ -168,6 +168,19 @@ mod tests {
     }
 
     #[test]
+    fn metadata_before_the_first_message_is_not_a_project_mismatch() {
+        let data = br#"{"type":"queue-operation","sessionId":"one"}
+"#;
+        let Err(error) = History::sample(Agent::Claude, data, "one", "/repo") else {
+            panic!("No verified branch yet");
+        };
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().map(|e| e.kind()),
+            Some(std::io::ErrorKind::NotFound)
+        );
+    }
+
+    #[test]
     fn follows_main_branch_across_relocation_and_compaction() -> Result<()> {
         let data = br#"{"type":"mode","sessionId":"one"}
 {"type":"user","uuid":"a","parentUuid":null,"cwd":"/old","sessionId":"one","message":{"role":"user","content":"first"}}

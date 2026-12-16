@@ -33,6 +33,29 @@ pub fn load(parent: &Session, sessions: &[Session]) -> Result<Vec<Worker>> {
     for_chat(&storage::state()?, parent, sessions)
 }
 
+pub fn target(parent: &Session, worker: &str) -> Result<Session> {
+    let (owner, child): (String, String) = storage::state()?.query_row(
+        "SELECT parent, child FROM attempts WHERE child_worker = ?",
+        [worker],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let owner: Status = serde_json::from_str(&owner)?;
+    let child: Status = serde_json::from_str(&child)?;
+    ensure!(
+        owner.same_target(parent) && child.worker == worker && is_conversation_id(worker),
+        "Task changed"
+    );
+    let agent = Agent::LOCAL
+        .into_iter()
+        .find(|a| a.id() == child.agent)
+        .context("Unknown child")?;
+    ensure!(
+        child.profile == super::profile(agent) && is_conversation_id(&child.id),
+        "Child profile changed"
+    );
+    Ok(super::local::session(agent, child))
+}
+
 pub(super) fn for_chat(
     db: &Connection,
     parent: &Session,
@@ -84,7 +107,7 @@ pub(super) fn for_chat(
             },
             "pending" => Pending,
             "sending" => Unconfirmed,
-            "unconfirmed" => Disconnected,
+            "unconfirmed" | "orphaned" => Disconnected,
             "delivered" => match row.get_ref(5)?.as_str()? {
                 "completed" => Complete,
                 "incomplete" => Incomplete,

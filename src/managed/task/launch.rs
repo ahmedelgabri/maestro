@@ -176,7 +176,8 @@ impl Bound {
         let files = serde_json::to_string(&self.attempt.workspace.paths())?;
         let instruction = match self.attempt.access {
             Access::Review => {
-                "Review only. Do not edit files. Read the assigned files before reporting findings. \
+                "Review only. Do not write files, including reports. Return the review in your \
+                 answer even if the task asks for a report file. Read the assigned files first. \
                  Cite relative paths. Verify line numbers against numbered source (count blank \
                  lines); otherwise name the symbol or quote the relevant code instead."
             }
@@ -194,7 +195,9 @@ impl Bound {
         let action = Action::Prompt {
             text: format!(
                 "{instruction}{read_hint}\nAuthorized paths relative to your working directory: {files}\n\n\
-                 {task}\n\nStart your final answer with exactly one status line: \
+                 Task from the parent:\n{task}\n\nUse only the authorized paths in your own working \
+                 directory. If the task mentions an absolute parent path, work on the matching \
+                 relative copy instead. Do not access the parent directory.\n\nStart your final answer with exactly one status line: \
                  {COMPLETE} only if you performed the full task, or {INCOMPLETE} if blocked or partial. \
                  On subsequent lines summarize what you checked or changed, findings and any limitations."
             ),

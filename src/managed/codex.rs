@@ -512,7 +512,7 @@ mod tests {
             &live,
             &json!({"method":"turn/started","params":{"turn":{"id":"turn"}}}),
         );
-        let args = json!({"request": uuid::Uuid::new_v4().to_string(), "agent":"pi",
+        let args = json!({"request_id": uuid::Uuid::new_v4().to_string(), "agent":"pi",
             "access":"review","files":["example"],"task":"Check example"});
         let event = json!({"id":8, "method":"mcpServer/elicitation/request","params":{
             "threadId":"thread", "turnId":"turn", "serverName":"maestro_test",

@@ -30,6 +30,7 @@ pub struct Preview {
 struct Progress {
     turn: u64,
     task: Option<super::completion::Turn>,
+    assignments: BTreeMap<String, super::Assignment>,
     version: u64,
     requests: VecDeque<Request>,
     unsupported: bool,
@@ -381,6 +382,19 @@ impl Broadcast {
             .unwrap_or(false);
         self.withdraw(&id);
         allowed
+    }
+
+    pub fn remember(&self, worker: String, assignment: super::Assignment) {
+        self.0
+            .0
+            .lock()
+            .unwrap()
+            .assignments
+            .insert(worker, assignment);
+    }
+
+    pub fn assignment(&self, worker: &str) -> Option<super::Assignment> {
+        self.0.0.lock().unwrap().assignments.get(worker).cloned()
     }
 
     pub fn arm_task(&self) -> bool {

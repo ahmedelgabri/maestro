@@ -33,11 +33,13 @@ Before the first prompt, use [`/delegation`](docs/USAGE.md#experimental-delegati
 
 For example, with Codex and Claude Code selected, ask: “Have Codex review the tests and Claude review the implementation. Compare their findings.” Follow both tasks in **Workers**.
 
+To assign a task yourself, open [`/spawn`](docs/USAGE.md#manual-tasks) while the parent is idle. Ask the parent to collect the result when it is ready. Use `/workers` to inspect a child, request cancellation or start a new attempt after an unsuccessful task.
+
 Delegation is experimental and off by default. **Automatic** can start agents within your selection, share project data and incur charges. Choose **Ask first** to review each launch. Private copies separate edits but do not restrict process access.
 
 ## Leave and return
 
-**Quitting Maestro leaves agents running.** Press **Esc** then **q** to quit. Run `ma` again and open `/agents` to reconnect. Use `/end` to close an idle chat or `/kill` to stop a busy or unresponsive worker. Both require confirmation. `/end` keeps the parent open while children start or run. A forced stop can leave children running without their parent.
+**Quitting Maestro leaves agents running.** Press **Esc** then **q** to quit. Run `ma` again and open `/agents` to reconnect. Use `/end` to close an idle chat or `/kill` to stop a busy or unresponsive worker. Both require confirmation. `/end` keeps the parent open while children start or run. A forced stop can leave children running. Look for **Parent exited** in `/agents` or `ma ls`.
 
 From the shell, `ma ls` lists live workers. Use `ma show worker:<uuid>` for a running chat or `ma show --agent <agent> <conversation-uuid>` from the original project for saved history. Worker IDs and conversation IDs can differ.
 

@@ -104,15 +104,18 @@ try:
     assert {t["name"] for t in rpc("tools/list", {})["tools"]} == names
     assert tool("context", {})["delegation"] == dict(scope, edit=False, ask_first=False)
     args = dict(agent="pi", task="Review the example.", access="review",
-                files=scope["files"], request=str(uuid.uuid4()))
+                files=scope["files"], request_id=str(uuid.uuid4()))
     assert action(parent, {"ParentTool": dict(name="delegate", arguments=args)}) is False
     assert "error" in tool("delegate", dict(args, files=["AGENTS.md"]))
-    requests = [args["request"], str(uuid.uuid4())]
-    for request in requests:
-        assert tool("delegate", dict(args, request=request))["status"] == "submitted"
+    requests = [args["request_id"], str(uuid.uuid4())]
+    for request_id in requests:
+        assert tool("delegate", dict(args, request_id=request_id))["status"] == "submitted"
     assert "error" in tool("delegate", args)
     with sqlite3.connect(state / "state.sqlite3") as db:
-        children = dict(db.execute("SELECT task,child_worker FROM attempts"))
+        children = dict(db.execute(
+            "SELECT task,child_worker FROM attempts WHERE parent_worker=?",
+            (worker.removeprefix("worker:"),),
+        ))
     assert set(children) == set(requests) and len(set(children.values())) == 2
     observed = set()
     for _ in children:
@@ -125,12 +128,12 @@ try:
             observed.add(child_catalog["child"])
     assert observed == set(children.values())
     for name in ("inspect", "cancel"):
-        assert "error" in tool(name, dict(request=str(uuid.uuid4())))
-    for request, child_id in children.items():
+        assert "error" in tool(name, dict(request_id=str(uuid.uuid4())))
+    for request_id, child_id in children.items():
         child = state / ("pi-" + child_id + ".sock")
         directory = Path(action(child)["cwd"])
         assert directory.parent == test and not (directory / "AGENTS.md").exists()
-        target = dict(request=request)
+        target = dict(request_id=request_id)
         assert tool("inspect", target) == dict(target, status="running", agent="pi", activity="working")
         assert action(child, "CancelTask") is False
         assert tool("cancel", target)["status"] == "cancellation requested"
@@ -139,16 +142,48 @@ try:
             assert time.monotonic() < deadline
             time.sleep(0.05)
         assert tool("cancel", target) == dict(target, status="pending")
+        assert dict(target, status="pending", agent="pi") in tool("context", {})["tasks"]
         result = tool("collect", target)
         assert result["outcome"] == "cancelled" and result["child"]["conversation"] == child_id
         assert not directory.exists() and not child.exists()
-        assert tool("acknowledge", dict(attempt=result["attempt"]))["status"] == "delivered"
-        assert tool("collect", dict(request=request))["status"] == "delivered"
+        assert result["request_id"] == request_id
+        assert result["next"] == dict(name="acknowledge", arguments=dict(attempt=result["attempt"]))
+        assert tool(**result["next"])["status"] == "delivered"
+        assert tool("collect", target)["status"] == "delivered"
+        assert not any(t["request_id"] == request_id for t in tool("context", {})["tasks"])
+    last = str(uuid.uuid4())
+    assert tool("delegate", dict(args, request_id=last))["status"] == "submitted"
+    connection, _ = listener.accept()
+    with connection, connection.makefile("rb") as child_reader:
+        orphan = json.loads(child_reader.readline())["child"]
+    path = state / ("pi-" + orphan + ".sock")
+    original = action(path)
+    assert original["state"] == "working"
     reader.close()
     stream.close()
 finally:
     listener.close()
     assert action(parent.with_suffix(".stop"), "stop")
+
+# Losing the launching supervisor must not give a new parent ownership.
+try:
+    with sqlite3.connect(state / "state.sqlite3") as db:
+        deadline = time.monotonic() + 5
+        while True:
+            phase, submitted, result = db.execute(
+                "SELECT phase, submitted, result FROM attempts WHERE child_worker=?", (orphan,)
+            ).fetchone()
+            if phase == "orphaned":
+                break
+            assert time.monotonic() < deadline, phase
+            time.sleep(0.05)
+    assert submitted == 1 and result is None
+    assert action(path)["pid"] == original["pid"] and action(path, "TaskResult") is False
+    listing = subprocess.check_output([ma, "ls"], env=env, text=True)
+    assert any(orphan in row and "Parent exited" in row for row in listing.splitlines())
+finally:
+    assert action(path.with_suffix(".stop"), "stop")
+assert not path.exists()
 
 # The stop reply precedes the supervisor returning and dropping the extension.
 deadline = time.monotonic() + 5

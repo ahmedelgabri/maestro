@@ -16,6 +16,7 @@ struct Recall {
     selected: Option<(String, String)>,
 }
 
+#[derive(Default)]
 pub(super) struct Draft {
     recall: Option<Recall>,
     key: String,

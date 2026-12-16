@@ -1193,7 +1193,7 @@ mod tests {
             scope: Some(serde_json::from_value(json!({"project":"/project",
                 "models":{"pi":{"provider":"offline","id":"test"}},"files":["example"]}))?),
         };
-        let args = json!({"request":uuid::Uuid::new_v4().to_string(),"agent":"pi","access":"review","files":["example"],"task":"Check example"});
+        let args = json!({"request_id":uuid::Uuid::new_v4().to_string(),"agent":"pi","access":"review","files":["example"],"task":"Check example"});
         let mut claude = json!({"request_id":"one","request":{"subtype":"can_use_tool","tool_name":"mcp__maestro_test__delegate","input":args}});
         let request = Request::claude(&claude, Some(&registered)).unwrap();
         assert_eq!(request.review.choices[0], "Decline");
@@ -1228,7 +1228,7 @@ mod tests {
 
         for name in ["inspect", "cancel"] {
             let input = json!({"ServerName":"maestro_test","ToolName":name,
-                "Arguments":{"request":args["request"]}});
+                "Arguments":{"request_id":args["request_id"]}});
             let tool = &mut event["params"]["toolCall"];
             tool["args"] = input.clone();
             tool["rawInput"] = input;
@@ -1236,7 +1236,11 @@ mod tests {
             assert!(state.permission(&live, &event).is_none());
             let ticket = reconnect(&live)?.ticket.unwrap();
             let review = live.review(&ticket).unwrap();
-            assert!(review.details.contains(args["request"].as_str().unwrap()));
+            assert!(
+                review
+                    .details
+                    .contains(args["request_id"].as_str().unwrap())
+            );
             assert_eq!(review.choices, ["Decline", "Allow once"]);
             assert!(live.answer(&ticket, 0).is_some());
         }

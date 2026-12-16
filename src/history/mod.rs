@@ -513,6 +513,10 @@ fn scan(
         leaf = Some(node.id);
     }
 
+    // Claude may flush queue metadata before writing the first branch node.
+    if source.agent == Agent::Claude && leaf.is_none() {
+        return Err(std::io::Error::from(std::io::ErrorKind::NotFound).into());
+    }
     // A Claude session can move projects without changing its UUID.
     ensure!(
         source.agent != Agent::Claude || cwd_matches,

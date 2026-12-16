@@ -14,7 +14,7 @@ use tempfile::TempDir;
 use super::{Action, Status, TIMEOUT, local, receive, send, task::tools};
 use crate::Agent;
 
-const TASK_TIMEOUT: Duration = Duration::from_secs(220);
+pub(super) const TASK_TIMEOUT: Duration = Duration::from_secs(220);
 pub(super) fn enabled() -> bool {
     env::var("MAESTRO_AGENT_TOOLS").is_ok_and(|value| value == "1")
 }
@@ -31,7 +31,7 @@ impl Registered {
     pub fn review(&self, name: &str, args: &Value) -> Option<String> {
         if name == "context" && args == &json!({}) {
             let shared = if self.scope.is_some() {
-                "agent, model, effort and authorized delegation scope including file paths"
+                "agent, model, effort, authorized delegation scope including file paths and outstanding task IDs and states"
             } else {
                 "agent, model, effort and delegation availability"
             };
@@ -169,7 +169,7 @@ fn reply(
         "ping" => json!({}),
         "tools/list" if *ready => {
             let mut catalog = vec![json!({
-                "name":"context","description":format!("Inspect this chat's agent, model, effort and delegation scope. {CONTEXT_INPUT}"),
+                "name":"context","description":format!("Inspect this chat's agent, model, effort, delegation scope and outstanding tasks. For manual tasks copy request_id from tasks into collect. {CONTEXT_INPUT}"),
                 "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
                 "annotations":{"readOnlyHint":true}
             })];

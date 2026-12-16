@@ -8,6 +8,55 @@ use ratatui::{
 
 use crate::managed::workers::{Activity, Worker};
 
+pub(super) struct Panel(String);
+
+impl Panel {
+    pub fn open(workers: &[Worker]) -> Option<Self> {
+        Some(Self(workers.first()?.id.clone()))
+    }
+
+    pub fn selected<'a>(&self, workers: &'a [Worker]) -> Option<&'a Worker> {
+        workers.iter().find(|w| w.id == self.0)
+    }
+
+    pub fn navigate(&mut self, workers: &[Worker], down: bool) {
+        let i = workers.iter().position(|w| w.id == self.0).unwrap_or(0);
+        let i = if down { i + 1 } else { i.saturating_sub(1) };
+        if let Some(worker) = workers.get(i) {
+            self.0.clone_from(&worker.id);
+        }
+    }
+
+    pub fn render(
+        &self,
+        frame: &mut Frame,
+        tabs: Rect,
+        body: Rect,
+        workers: &[Worker],
+    ) -> &'static str {
+        use ratatui::widgets::{List, ListState};
+        frame.render_widget(" Workers · this conversation".cyan().bold(), tabs);
+        let selected = workers.iter().position(|w| w.id == self.0);
+        let rows = workers.iter().map(|w| {
+            let (label, color) = status(w);
+            let access = if w.editing { "Edit" } else { "Review" };
+            Line::from(vec![
+                format!("{} · ", w.agent.label()).into(),
+                label.fg(color),
+                format!(" · {} · {access}", &w.id[..8]).dim(),
+            ])
+        });
+        frame.render_stateful_widget(
+            List::new(rows)
+                .highlight_symbol("› ")
+                .highlight_style(ratatui::style::Style::new().reversed()),
+            body,
+            &mut ListState::default().with_selected(selected),
+        );
+        " Enter inspect   x cancel   r retry   Esc back"
+    }
+}
+
 fn status(worker: &Worker) -> (&'static str, Color) {
     use Activity::*;
     match worker.activity {
@@ -83,7 +132,7 @@ pub(super) fn render(
     }
     if can_expand && let Some(key) = shortcut {
         let action = if collapsed { "expand" } else { "collapse" };
-        title.push_span(format!("   {key} {action}").dim());
+        title.push_span(format!("   {key} {action}   /workers").dim());
     }
     frame.render_widget(title, row);
     for worker in workers.iter().take(visible) {

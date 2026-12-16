@@ -168,6 +168,35 @@ def delegation(agent, title, query):
     expect("Delegation enabled", b"\r")
 
 
+def spawn(agent):
+    down = b"\x1b[B"
+    expect("/spawn · this conversation", b"parent draft\x10spawn\r")
+    expect("Select at least one file", b"\r")
+    expect("Allowed child models", b" ")
+    expect("/spawn · this conversation", b"\r")
+    expect("Allowed files", down * 2 + b" ")
+    expect("(1) sample file.txt", b"smpl\r")
+    expect("Enter a task", b"\r")
+    expect("Check the example", down + b"Check the example")
+    if agent == "claude":
+        expect("Ctrl+G review", b"\r")
+        expect("Trust Claude Code for this private copy?", b"\x07")
+        expect("Task submitted", down + b"\r", timeout=15)
+    else:
+        expect("Task submitted", b"\r", timeout=15)
+    expect("Reviewing", timeout=8)
+    expect("Workers · this conversation", b"\x10workers\r")
+    expect("Esc back to parent", b"\r")
+    expect("parent draft", b"\x1b")
+    expect("Workers · this conversation", b"\x10workers\r")
+    expect("Keep running", b"x")
+    expect("Workers · this conversation", b"\r")
+    expect("Keep running", b"x")
+    expect("Cancellation requested", down + b"\r")
+    expect("Result pending", timeout=12)
+    expect("Draft cleared", b"\x03")
+
+
 def permissions(mode, *, live=False):
     expect("Permissions ·", b"/permissions\r")
     expect("Permissions: " + mode if live else "Write a prompt", mode.encode() + b"\r")
@@ -360,6 +389,7 @@ try:
     expect("retry 1", b"scope test\r")
     expect("Pi is idle", b"\x03")
     expect("Use /new", b"\x10delegation\r")
+    spawn("pi")
     expect("End this Pi chat?", b"/end\r")
     expect("Chat ended", b"\x1b[B\r")
     if shutil.which("codex"):
@@ -396,6 +426,7 @@ try:
         assert saved.count("You: $shine codex check") == 1
         assert "skill marker" not in saved and "context marker" not in saved
         check_model("codex", row[4], row[5], "gpt-6-luna", "low", "ReadOnly")
+        spawn("codex")
         permissions("Auto review", live=True)
         check_model("codex", row[4], row[5], "gpt-6-luna", "low", "Auto")
         permissions("Workspace write", live=True)
@@ -511,6 +542,7 @@ try:
         assert "Project context marker." in transcript.read_text()
         assert "Project skill marker." in transcript.read_text()
         check_model("claude", row[4], row[5], "claude-sonnet-5-5", "low", "Plan")
+        spawn("claude")
         permissions("Auto", live=True)
         permissions("Accept edits", live=True)
         expect("Claude Haiku", b"/model\r")
@@ -602,6 +634,7 @@ try:
         assert '/shine inspect @\\"sample file.txt\\"' in native and "file body marker" not in native
         expect("Low · idle", b"\x03")
         check_model("agy", row[4], row[5], "gemini-3.1-pro", "low", "Plan")
+        spawn("agy")
         permissions("Accept edits", live=True)
         effort("high", live=True)
         check_model("agy", row[4], row[5], "gemini-3.1-pro", "high")

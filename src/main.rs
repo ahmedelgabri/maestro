@@ -164,7 +164,7 @@ impl Session {
         let Some(id) = &self.conversation_id else {
             anyhow::bail!("No matching trusted {} resume ID", self.agent.label());
         };
-        if self.agent == Agent::Antigravity {
+        if self.agent == Agent::Antigravity && self.managed_pid.is_some() {
             return Ok(history::History::live(
                 id,
                 &self.cwd,

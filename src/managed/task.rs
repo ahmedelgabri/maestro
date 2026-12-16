@@ -1,4 +1,5 @@
 mod launch;
+pub(super) mod manual;
 pub(super) mod tools;
 
 use std::path::Path;
@@ -11,9 +12,9 @@ use uuid::Uuid;
 use super::{Model, Permission, Status, workspace::Workspace};
 use crate::Agent;
 
-#[derive(PartialEq, Eq, serde::Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
-enum Access {
+pub(crate) enum Access {
     Review,
     Edit,
 }
@@ -113,6 +114,40 @@ fn identity(status: &Status) -> Result<String> {
         state: String::new(),
         ..status.clone()
     })?)
+}
+
+// A subreaper can adopt a worker on Linux. It is not the launcher and
+// cannot claim results or submit another prompt.
+pub(super) fn owner() -> Option<u32> {
+    let original = std::env::var("MAESTRO_TASK_OWNER").ok()?.parse().ok()?;
+    let current = nix::unistd::getppid().as_raw();
+    (current > 1 && current as u32 == original).then_some(original)
+}
+
+pub(super) fn orphan(worker: &str) -> Result<()> {
+    crate::storage::state()?.execute(
+        "UPDATE attempts SET phase = 'orphaned'
+         WHERE child_worker = ? AND phase IN ('reserved', 'running', 'unconfirmed')",
+        [worker],
+    )?;
+    Ok(())
+}
+
+pub(super) fn label_orphans(sessions: &mut [crate::Session]) -> Result<()> {
+    let db = crate::storage::state()?;
+    if db.table_exists(None, "attempts")? {
+        let mut query = db.prepare(
+            "SELECT EXISTS(SELECT 1 FROM attempts WHERE child_worker = ? AND phase = 'orphaned')",
+        )?;
+        for s in sessions {
+            if let Some(id) = s.location.strip_prefix("worker:")
+                && query.query_row([id], |r| r.get::<_, bool>(0))?
+            {
+                s.group = format!("Parent exited · {}", &id[..8]);
+            }
+        }
+    }
+    Ok(())
 }
 
 // A parent can finish its own turn before its children. The supervisor still
@@ -333,7 +368,8 @@ fn collect(db: &Connection, parent: &Status, task: Uuid) -> Result<Value> {
         |row| row.get(0),
     )?;
     let mut result: Value = serde_json::from_str(&result)?;
-    result["task"] = json!(task.to_string());
+    result["request_id"] = json!(task.to_string());
+    result["next"] = json!({"name":"acknowledge","arguments":{"attempt":result["attempt"]}});
     tx.commit()?;
     Ok(result)
 }
@@ -523,8 +559,12 @@ mod tests {
             parent.profile[0] = None;
             let result = collect(&db, &parent, request)?;
             assert_eq!(result["child"]["conversation"], child.id);
-            assert_eq!(result["task"], request.to_string());
+            assert_eq!(result["request_id"], request.to_string());
             assert_eq!(result["attempt"], key);
+            assert_eq!(
+                result["next"],
+                json!({"name":"acknowledge","arguments":{"attempt":key}})
+            );
             assert_eq!(result["outcome"], "completed");
             assert_eq!(result["finding"], "finding");
             assert_eq!(result["proposals"][0]["conflict"], true);

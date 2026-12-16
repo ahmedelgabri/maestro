@@ -27,6 +27,10 @@ pub(super) enum Choice {
     Trust(Box<ClaudeWorkspace>, AfterTrust),
     Agents,
     Delegation,
+    Spawn,
+    Child(Agent),
+    Workers,
+    CancelTask(Box<Session>),
     Models,
     Select(Agent),
     Effort,
@@ -99,7 +103,7 @@ fn model_options(agent: Agent, models: Vec<Model>) -> Options {
 }
 
 impl Picker {
-    fn new(title: impl Into<String>, options: Options) -> Self {
+    pub(super) fn new(title: impl Into<String>, options: Options) -> Self {
         Self {
             title: title.into(),
             options,
@@ -129,6 +133,13 @@ impl Picker {
             ],
         );
         if managed {
+            picker.options.extend([
+                ("/spawn    Start a child task".into(), Choice::Spawn),
+                (
+                    "/workers  Inspect this chat's children".into(),
+                    Choice::Workers,
+                ),
+            ]);
             picker
                 .options
                 .push(("/end      End chat".into(), Choice::End));
@@ -290,6 +301,18 @@ impl Picker {
                     "Trust for this Maestro run".into(),
                     Choice::Trust(Box::new(workspace), next),
                 ),
+            ],
+        );
+        picker.mode = Mode::Confirm;
+        picker
+    }
+
+    pub fn cancel_task(child: Session) -> Self {
+        let mut picker = Self::new(
+            format!("Cancel {} task · {}?", child.agent.label(), child.group),
+            vec![
+                ("Keep running".into(), Choice::Cancel),
+                ("Cancel task".into(), Choice::CancelTask(Box::new(child))),
             ],
         );
         picker.mode = Mode::Confirm;
@@ -617,6 +640,8 @@ impl Picker {
                     " Claude may run project hooks and start MCP servers."
                 } else if matches!(self.options.last(), Some((_, Choice::ConfirmBypass(_)))) {
                     " Commands and file changes may run without approval."
+                } else if matches!(self.options.last(), Some((_, Choice::CancelTask(_)))) {
+                    " Interrupts only this task. Other workers continue."
                 } else if let Some((_, Choice::ConfirmKill(target))) = self.options.last() {
                     if target.agent == Agent::Antigravity {
                         " Live diffs will be lost. Forces exit if needed."
@@ -749,6 +774,23 @@ mod tests {
             assert!(matches!(
                 menu.key(KeyCode::Enter)?,
                 Some(Choice::Delegation)
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn spawn_and_workers_are_chat_commands_not_skills() -> Result<()> {
+        for name in ["spawn", "workers"] {
+            let mut menu = Picker::commands(true, true);
+            menu.options.push((
+                format!("/{name}"),
+                Choice::Skill(name.into(), "/test".into()),
+            ));
+            menu.paste(name);
+            assert!(!matches!(
+                menu.key(KeyCode::Enter)?,
+                None | Some(Choice::Skill(..) | Choice::Literal(_))
             ));
         }
         Ok(())

@@ -221,6 +221,10 @@ pub fn discover() -> io::Result<Snapshot> {
             Err(_) => snapshot.skipped += 1,
         }
     }
+    if !snapshot.sessions.is_empty() && super::task::label_orphans(&mut snapshot.sessions).is_err()
+    {
+        snapshot.skipped += 1;
+    }
     snapshot.sessions.sort_by(|a, b| a.group.cmp(&b.group));
     Ok(snapshot)
 }
@@ -312,11 +316,13 @@ impl Launch<'_> {
         };
         command
             .env_remove("MAESTRO_TASK_WORKER")
+            .env_remove("MAESTRO_TASK_OWNER")
             .env_remove("MAESTRO_TASK_REVIEW")
             .env_remove("MAESTRO_DELEGATION");
         if let Some(review) = self.task_review {
             command
                 .env_remove("MAESTRO_AGENT_TOOLS")
+                .env("MAESTRO_TASK_OWNER", std::process::id().to_string())
                 .env("MAESTRO_TASK_WORKER", id);
             if review {
                 command.env("MAESTRO_TASK_REVIEW", id);

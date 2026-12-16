@@ -36,6 +36,8 @@ Press **Ctrl+P** with a draft open, or type **/** in an empty composer. Commands
 | `/effort` | Choose the reasoning effort for the selected model. The change applies to the next prompt, not a running turn. |
 | `/permissions` | Choose native permissions in a draft or idle chat with Claude Code, Codex or Antigravity. |
 | `/delegation` | [Configure child agents and files](#experimental-delegation) for a new local chat. |
+| `/spawn` | [Start a task](#manual-tasks) in an idle chat with delegation enabled. |
+| `/workers` | Inspect, cancel or retry a task in this chat. |
 | `/agents` | Show all live local workers across projects for the current agent profiles, clearing filters. |
 | `/chats` | Browse live conversations with the current filters. On wide terminals the list can appear beside the open chat. **Esc** or **→** returns without switching. |
 | `/new` | Leave the conversation running and return to the project's new-chat draft. Unsent drafts are preserved. |
@@ -184,13 +186,29 @@ Delegation is off by default. **It can share project data with other providers a
 5. On **Files**, press **Space**, search for a project file and press **Enter**. Repeat for more files. Selecting a checked file removes it. **Delete** or **Backspace** on a file or agent row removes that selection. File search requires `rg`. Only regular text files can be copied.
 6. Press **Enter** on the settings screen to save, or **Esc** to discard changes. Saving does not submit your draft. Check for **Delegation on** before sending your request.
 
-The selection is for one local chat, not a saved default. Changing the parent agent or project clears the draft selection. Once started, the worker keeps its settings when you quit and reconnect. Child models do not replace the parent model. Manual `/spawn` is not available. See the [integration contract](CONTRACT.md#experimental-delegation-tools) for the developer configuration.
+The selection is for one local chat, not a saved default. Changing the parent agent or project clears the draft selection. Once started, the worker keeps its settings when you quit and reconnect. Child models do not replace the parent model. See the [integration contract](CONTRACT.md#experimental-delegation-tools) for the developer configuration.
 
 Pi loads Maestro’s bundled extension in new parent workers with delegation or the development probe enabled. It requires Pi’s MCP support, not Bash. There is nothing to install. Maestro does not write to either Pi profile or project settings. Closing the TUI leaves the extension available to the worker. The worker removes its temporary files on exit.
 
 A native approval for a Maestro tool is separate from launch consent. Use **Ctrl+G** in the parent to review the proposed action. The only choices for these tools are **Decline** and **Allow once**. If the child is still working when the parent checks for a result, the agent may request another approval to check again. This does not start a second child.
 
-When a child starts, **Workers** appears above the composer. Press **Esc**, then **w** to collapse or expand it. Press **i** to resume typing. Narrow terminals show a summary. For a child waiting on native approval, open that worker in `/agents` and press **Ctrl+G**. For a launch or Claude workspace trust request, use **Ctrl+G** in the parent chat. Both default to **Decline**.
+### Manual tasks
+
+Use **Ctrl+P** → **/spawn** to keep an existing draft. You can also type `/spawn` in an empty composer. Wait until the parent is idle.
+
+1. Use **↑/↓** to select a row. Press **Space** on **Agent** to choose an allowed agent with the model and effort set in `/delegation`. Access starts at **Review only**. Switch to **Edit** only if the chat permits edits.
+2. On **Files**, press **Space**, search and press **Enter** to toggle a file. Reopen the picker to select more files. Select at least one.
+3. On **Task**, type or paste the assignment. **Ctrl+N** inserts a newline. **Esc** discards the form. **Enter** on the form authorizes this launch, including in **Ask first** mode. Native approvals and Claude workspace trust still apply.
+4. Maestro sends only the child prompt. When the result is pending, ask the parent, for example: “Collect the pending Maestro task and summarize its findings.” That is a separate parent turn. To read the child’s answer yourself without sending another prompt, use `/workers`.
+
+### Inspect and control workers
+
+When a child starts, **Workers** appears above the composer. Press **Esc**, then **w** to collapse or expand it. Press **i** to resume typing. Narrow terminals show a summary. Open `/workers` or use **Ctrl+P** → **/workers**. Select a child with **↑/↓**.
+
+- **Enter** opens the live child or its saved transcript, if available. **Esc** returns to the parent and its draft. Inspection does not collect the result.
+- **Ctrl+G** in the child reviews its native request. Use **Ctrl+G** in the parent for a launch or Claude workspace trust request. Approval is never automatic.
+- **x** asks to interrupt just the selected active child. **Keep running** is the default.
+- **r** opens a new attempt for an acknowledged **Failed**, **Cancelled** or **Incomplete** task while the parent is idle. Review or edit the prefilled assignment. **Esc** cancels. **Enter** starts a new, potentially billable task using current files. It does not replace the previous result.
 
 The parent agent can check an individual task without collecting its result or ask to interrupt it. A cancellation request is not a confirmed cancellation. Check **Workers** for the outcome.
 
@@ -198,7 +216,7 @@ The finished count includes unsuccessful turns. After the parent acknowledges a 
 
 For an editing child, **Complete** refers to work in its private copy. It does not mean the project files changed. Maestro flags conflicts in the proposed changes. The parent reviews the proposals and uses its own tools to apply edits. Check the parent’s reply and the project diff to see what changed.
 
-**Result pending** means the parent has not collected the result. **Delivery unknown** means the result has been claimed but not acknowledged. Maestro does not resend it. Quitting the interface leaves the workers running. `/end` refuses to close a parent while a child is starting or running. Wait for the parent to collect the results before ending the chat. A crash or `/kill` can leave children running independently and prevent cleanup or delivery.
+**Result pending** means the parent has not collected the result. **Delivery unknown** means the result has been claimed but not acknowledged. Maestro does not resend it. Quitting the interface leaves the workers running. `/end` refuses to close a parent while a child is starting or running. Wait for the parent to collect the results before ending the chat. A crash or `/kill` can leave a child running. Look for **Parent exited** in `/agents` or `ma ls`. Inspect the child, then use `/end` when idle or confirm `/kill` to stop it. A new parent cannot take over or receive its result. The private copy can remain on disk.
 
 ## Local history and storage
 

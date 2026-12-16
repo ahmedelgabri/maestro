@@ -6,6 +6,7 @@ mod delegation;
 mod draft;
 mod home;
 mod markdown;
+mod spawn;
 mod view;
 mod workers;
 
@@ -377,6 +378,20 @@ fn open(host: Option<String>, target: Session, model: Option<Model>) -> Result<(
     Ok((snapshot, chat))
 }
 
+fn inspect_child(parent: &Session, worker: &str) -> Result<Chat> {
+    let mut target = managed::workers::target(parent, worker)?;
+    let snapshot = crate::discover(None)?;
+    if let Some(i) = target.locate(&snapshot.sessions) {
+        target = snapshot.sessions[i].clone();
+    } else {
+        target.state = "saved".into();
+        target.managed_pid = None;
+    }
+    let mut child = Chat::open(target, None, &snapshot.sessions)?;
+    child.editing = false;
+    Ok(child)
+}
+
 fn browse(
     terminal: &mut ratatui::DefaultTerminal,
     snapshot: &mut Snapshot,
@@ -390,6 +405,12 @@ fn browse(
     let mut home = Home::new(cwd.clone())?;
     let mut picker: Option<Picker> = None;
     let mut delegation: Option<delegation::Editor> = None;
+    let mut spawn: Option<spawn::Editor> = None;
+    let mut options: Option<thread::JoinHandle<Result<spawn::Editor>>> = None;
+    let mut task_job: Option<thread::JoinHandle<Result<String>>> = None;
+    let mut workers: Option<workers::Panel> = None;
+    let mut inspecting: Option<thread::JoinHandle<Result<Chat>>> = None;
+    let mut parent: Option<Chat> = None;
     let mut review: Option<approval::Panel> = None;
     let mut deciding: Option<thread::JoinHandle<Result<managed::Outcome>>> = None;
     let mut approvals = std::collections::HashMap::<String, managed::ClaudeWorkspace>::new();
@@ -413,6 +434,35 @@ fn browse(
             if let Err(e) = p.finish(current) {
                 notice = format!(" {}", plain(&e.to_string()));
                 picker = None;
+            }
+        }
+        if let Some(job) = options.take_if(|job| job.is_finished()) {
+            match job
+                .join()
+                .map_err(|_| io::Error::other("Task lookup failed"))?
+            {
+                Ok(editor) => spawn = Some(editor),
+                Err(e) => notice = format!(" {}", plain(&e.to_string())),
+            }
+        }
+        if let Some(job) = task_job.take_if(|job| job.is_finished()) {
+            notice = match job.join() {
+                Ok(Ok(message)) => message,
+                _ => " Task request unconfirmed. Check /workers before trying again.".into(),
+            };
+            next = Instant::now();
+        }
+        if let Some(job) = inspecting.take_if(|job| job.is_finished()) {
+            match job
+                .join()
+                .map_err(|_| io::Error::other("Task inspection failed"))?
+            {
+                Ok(child) => {
+                    updating = None;
+                    parent = chat.replace(child);
+                    next = Instant::now();
+                }
+                Err(e) => notice = format!(" {}", plain(&e.to_string())),
             }
         }
         if let Some(job) = stopping.take_if(|job| job.is_finished()) {
@@ -661,6 +711,18 @@ fn browse(
             } else if let Some(picker) = &picker {
                 picker.render(frame, tabs, body, detail);
                 picker.help()
+            } else if options.is_some() || inspecting.is_some() {
+                frame.render_widget(" Opening task…".dim(), body);
+                " Esc cancel"
+            } else if let Some(editor) = &spawn {
+                editor.render(frame, tabs, body, detail)
+            } else if parent.is_some() {
+                if let Err(e) = chat.as_mut().unwrap().render(frame, tabs, body, true) {
+                    notice = format!(" {}", plain(&e.to_string()));
+                }
+                " Esc back to parent   Ctrl+G review   ↑↓ scroll   d diff"
+            } else if let Some(panel) = &workers {
+                panel.render(frame, tabs, body, chat.as_ref().unwrap().children())
             } else if let Some(editor) = &delegation {
                 editor.render(frame, tabs, body, detail)
             } else if confirm {
@@ -700,6 +762,8 @@ fn browse(
                 frame.render_widget(" Sending decision…".yellow(), detail);
             } else if quit_until.is_some() {
                 frame.render_widget(" Press Ctrl+C again to quit.".yellow(), detail);
+            } else if task_job.is_some() && review.is_none() {
+                frame.render_widget(" Task request pending…".yellow(), detail);
             } else if !notice.is_empty() {
                 frame.render_widget(notice.as_str().yellow(), detail);
             } else if picker.is_none()
@@ -730,6 +794,9 @@ fn browse(
         while !choose && !event::poll(Duration::from_millis(50))? {
             if review.as_ref().is_some_and(approval::Panel::ready)
                 || deciding.as_ref().is_some_and(|job| job.is_finished())
+                || options.as_ref().is_some_and(|job| job.is_finished())
+                || inspecting.as_ref().is_some_and(|job| job.is_finished())
+                || task_job.as_ref().is_some_and(|job| job.is_finished())
                 || stopping.as_ref().is_some_and(|job| job.is_finished())
                 || loading.as_ref().is_some_and(|job| job.is_finished())
                 || updating.as_ref().is_some_and(|job| job.is_finished())
@@ -757,7 +824,15 @@ fn browse(
                 notice.clear();
                 if let Some(p) = &mut picker {
                     p.paste(&text);
-                } else if delegation.is_none() && !sidebar && loading.is_none() {
+                } else if let Some(editor) = &mut spawn {
+                    editor.paste(&text);
+                } else if delegation.is_none()
+                    && !sidebar
+                    && loading.is_none()
+                    && options.is_none()
+                    && workers.is_none()
+                    && parent.is_none()
+                {
                     if let Some(c) = &mut chat {
                         c.paste(&text);
                     } else if home.editing {
@@ -811,6 +886,10 @@ fn browse(
             }
             if picker.is_some()
                 || delegation.is_some()
+                || spawn.is_some()
+                || options.is_some()
+                || workers.is_some()
+                || parent.is_some()
                 || confirm
                 || (loading.is_some() && !launching)
                 || (sidebar && !launching && (local || editing || !browser.query().is_empty()))
@@ -832,6 +911,32 @@ fn browse(
                 }
                 continue;
             }
+        }
+        if options.is_some() || inspecting.is_some() {
+            if key.code == KeyCode::Esc {
+                options = None;
+                inspecting = None;
+            }
+            continue;
+        }
+        if parent.is_some() && !(ctrl && key.code == KeyCode::Char('g')) {
+            let child = chat.as_mut().unwrap();
+            match key.code {
+                KeyCode::Esc => {
+                    child.save()?;
+                    chat = parent.take();
+                    workers = None;
+                    updating = None;
+                    next = Instant::now();
+                }
+                KeyCode::Char('i' | 'x') => {}
+                _ => {
+                    if let Err(e) = child.key(key) {
+                        notice = format!(" {e}");
+                    }
+                }
+            }
+            continue;
         }
         match key.code {
             KeyCode::Esc if picker.is_some() => picker = None,
@@ -963,6 +1068,42 @@ fn browse(
                         {
                             notice = format!(" {}", plain(&e.to_string()));
                         }
+                    }
+                    Choice::Spawn => {
+                        let Some(c) = &chat else { continue };
+                        if c.idle() && task_job.is_none() {
+                            let target = c.target.clone();
+                            options =
+                                Some(thread::spawn(move || spawn::Editor::open(target, None)));
+                        } else {
+                            notice = " Wait for the parent to be idle before /spawn.".into();
+                        }
+                    }
+                    Choice::Child(agent) => {
+                        if let Some(editor) = &mut spawn {
+                            editor.select(agent);
+                        }
+                    }
+                    Choice::Workers => {
+                        workers = chat
+                            .as_ref()
+                            .and_then(|c| workers::Panel::open(c.children()));
+                        if workers.is_none() {
+                            notice = " No workers in this chat.".into();
+                        }
+                    }
+                    Choice::CancelTask(child) => {
+                        workers = None;
+                        task_job = Some(thread::spawn(move || {
+                            Ok(match managed::submit(&child, managed::Action::Abort)? {
+                                managed::Outcome::Accepted => {
+                                    " Cancellation requested. Check Workers."
+                                }
+                                managed::Outcome::Rejected => " Task no longer running.",
+                                _ => " Cancellation unconfirmed. Check Workers.",
+                            }
+                            .into())
+                        }));
                     }
                     Choice::Delegation if local && chat.is_none() => {
                         delegation = Some(delegation::Editor::new(&home));
@@ -1107,7 +1248,9 @@ fn browse(
                         }
                     }
                     Choice::ToggleFile(path) => {
-                        if let Some(editor) = &mut delegation {
+                        if let Some(editor) = &mut spawn {
+                            editor.toggle(path);
+                        } else if let Some(editor) = &mut delegation {
                             editor.toggle_file(path);
                         }
                     }
@@ -1118,6 +1261,59 @@ fn browse(
                             home.draft.insert(&text);
                         }
                     }
+                }
+            }
+            KeyCode::Esc if spawn.is_some() => spawn = None,
+            code if spawn.is_some() => {
+                let editor = spawn.as_mut().unwrap();
+                if code == KeyCode::Enter && key.kind == KeyEventKind::Press {
+                    match editor.assignment() {
+                        Ok(task) => {
+                            let target = editor.parent.clone();
+                            spawn = None;
+                            task_job = Some(thread::spawn(move || managed::spawn(&target, task)));
+                        }
+                        Err(e) => notice = format!(" {e}"),
+                    }
+                } else {
+                    match editor.key(key) {
+                        Ok(menu) => picker = menu,
+                        Err(e) => notice = format!(" {e}"),
+                    }
+                }
+            }
+            KeyCode::Esc if workers.is_some() => workers = None,
+            code if workers.is_some() && parent.is_none() => {
+                use managed::workers::Activity;
+                let c = chat.as_ref().unwrap();
+                let panel = workers.as_mut().unwrap();
+                if matches!(code, KeyCode::Up | KeyCode::Down) {
+                    panel.navigate(c.children(), code == KeyCode::Down);
+                    continue;
+                }
+                let Some(child) = panel.selected(c.children()) else {
+                    notice = " Worker no longer available.".into();
+                    continue;
+                };
+                let target = c.target.clone();
+                let id = child.id.clone();
+                match code {
+                    KeyCode::Enter => {
+                        inspecting = Some(thread::spawn(move || inspect_child(&target, &id)));
+                    }
+                    KeyCode::Char('x') if matches!(child.activity, Activity::Working | Activity::Blocked) => {
+                        match managed::workers::target(&target, &id) {
+                            Ok(child) => picker = Some(Picker::cancel_task(child)),
+                            Err(e) => notice = format!(" {e}"),
+                        }
+                    }
+                    KeyCode::Char('r') if c.idle() && matches!(child.activity, Activity::Cancelled | Activity::Failed | Activity::Incomplete) => {
+                        workers = None;
+                        options = Some(thread::spawn(move || spawn::Editor::open(target, Some(id))));
+                    }
+                    KeyCode::Char('x') => notice = " Only active tasks can be cancelled.".into(),
+                    KeyCode::Char('r') => notice = " Retry after the parent acknowledges a failed, cancelled or incomplete task.".into(),
+                    _ => {}
                 }
             }
             KeyCode::Esc if delegation.is_some() => delegation = None,
@@ -1158,6 +1354,7 @@ fn browse(
                     notice = " No pending request.".into();
                 }
             }
+            _ if task_job.is_some() => continue,
             KeyCode::Char('@')
                 if !sidebar
                     && editing

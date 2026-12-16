@@ -20,7 +20,11 @@ pub mod workers;
 pub use skills::{invocation, skills};
 
 mod task;
-pub(crate) use task::tools::Scope as Delegation;
+pub(crate) use task::{
+    Access,
+    manual::{Assignment, spawn, task_options},
+    tools::Scope as Delegation,
+};
 mod workspace;
 
 pub use live::{Preview, Watch};
@@ -57,6 +61,8 @@ pub enum Action {
     Abort,
     ParentContext,
     ParentTool(Value),
+    TaskOptions(Option<String>),
+    Spawn(Assignment),
     CancelTask,
     TaskResult,
     Watch,
@@ -111,6 +117,7 @@ impl Status {
 fn agent_command(agent: Agent) -> Command {
     let mut command = Command::new(agent.id());
     command
+        .env_remove("MAESTRO_TASK_OWNER")
         .env_remove("MAESTRO_AGENT_TOOLS")
         .env_remove("MAESTRO_DELEGATION");
     command
@@ -484,22 +491,34 @@ impl Rpc {
         // A task remains visible for inspection and one-time approvals. A second
         // client must not reconfigure it or submit another prompt via /agents.
         let child = env::var("MAESTRO_TASK_WORKER").as_deref() == Ok(worker);
-        if matches!(action, Action::TaskResult | Action::CancelTask)
+        let owner_only = matches!(action, Action::TaskResult | Action::CancelTask)
             || child
                 && matches!(
                     action,
                     Action::Prompt { .. } | Action::SetModel(_) | Action::SetPermission(_)
-                )
-        {
-            let owner = nix::unistd::getppid().as_raw();
-            if !child || owner <= 1 || local::peer_pid(stream.get_ref())? != owner as u32 {
-                send(stream.get_mut(), &false)?;
-                return Ok(None);
-            }
+                );
+        if owner_only && (!child || task::owner() != Some(local::peer_pid(stream.get_ref())?)) {
+            send(stream.get_mut(), &false)?;
+            return Ok(None);
         }
         match action {
             Action::CancelTask => return Ok(Some((stream, Action::Abort))),
             Action::TaskResult => send(stream.get_mut(), &self.live.completion())?,
+            Action::TaskOptions(retry) if !child => {
+                task::manual::options(stream.get_mut(), &status, &self.live, retry)?;
+            }
+            Action::Spawn(assignment) if !child && can_prompt(state) && status.model.is_some() => {
+                task::manual::client(stream.get_ref())?;
+                ensure!(task::tools::Scope::load().is_some(), "No delegation scope");
+                task::tools::serve(
+                    agent,
+                    status,
+                    self.live.clone(),
+                    task::tools::Source::Manual(assignment),
+                    stream.into_inner(),
+                );
+            }
+            Action::TaskOptions(_) | Action::Spawn(_) => send(stream.get_mut(), &false)?,
             Action::ParentContext | Action::ParentTool(_) => {
                 let allowed = !child
                     && parent::enabled()
@@ -519,7 +538,7 @@ impl Rpc {
                             agent,
                             status,
                             self.live.clone(),
-                            params,
+                            task::tools::Source::Parent(params),
                             stream.into_inner(),
                         );
                     }
@@ -527,10 +546,12 @@ impl Rpc {
                     let scope = task::tools::Scope::load()
                         .map(|s| json!(s))
                         .unwrap_or(json!("unavailable"));
-                    send(
-                        stream.get_mut(),
-                        &json!({"agent":status.agent, "model":status.model, "delegation":scope}),
-                    )?;
+                    let mut context =
+                        json!({"agent":status.agent, "model":status.model, "delegation":scope});
+                    if scope.is_object() {
+                        context["tasks"] = json!(task::manual::outstanding(&status)?);
+                    }
+                    send(stream.get_mut(), &context)?;
                 }
             }
             Action::Watch => self.live.subscribe(stream.into_inner()),
@@ -806,8 +827,12 @@ fn supervise(
     let listener = UnixListener::bind(&path)?;
     let socket = WorkerSocket(path);
     let ending = listen(listener, handle);
+    let mut supervised = env::var("MAESTRO_TASK_WORKER").as_deref() == Ok(worker);
     let mut stop = None;
     let exit = loop {
+        if supervised && task::owner().is_none() {
+            supervised = task::orphan(worker).is_err();
+        }
         if let Some(exit) = child.try_wait()? {
             break exit;
         }
