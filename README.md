@@ -48,7 +48,7 @@ Maestro stores unsent drafts as plain text in its local state database. Keep the
 ## Documentation
 
 - [User guide](docs/USAGE.md) — setup, commands, shortcuts, approvals and troubleshooting
-- [Architecture](doc/archetecture.md) — processes, message flow, delegation and recovery
+- [Architecture](docs/archetecture.md) — processes, message flow, delegation and recovery
 - [Product direction](docs/PRODUCT.md) and [terminal design](docs/UX.md) — planned workflows
 - [Integration contract](docs/CONTRACT.md) — agent protocols and safety rules
 - [Verification log](docs/log.tsv) — what has been tested and what remains unverified

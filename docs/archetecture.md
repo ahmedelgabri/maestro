@@ -2,7 +2,7 @@
 
 Maestro is a terminal client and a local process supervisor in one Rust executable, `ma`. **The terminal owns the view. A detached worker owns each running conversation. The selected agent decides what to do.** Closing the view does not close the conversation.
 
-This guide describes the current code. See the [user guide](../docs/USAGE.md) for controls, the [integration contract](../docs/CONTRACT.md) for safety rules and the [verification log](../docs/log.tsv) for tested behavior and gaps.
+This guide describes the current code. See the [user guide](USAGE.md) for controls, the [integration contract](CONTRACT.md) for safety rules and the [verification log](log.tsv) for tested behavior and gaps.
 
 ## One chat, three processes
 
@@ -46,7 +46,9 @@ sequenceDiagram
     W-->>UI: Identity and current configuration
     UI->>W: Submit once
     W->>A: Native prompt
-    A-->>W: Acceptance or rejection
+    opt Native protocol acknowledges submission separately
+        A-->>W: Acceptance or rejection
+    end
     W-->>UI: Submission status
     loop While the turn runs
         A-->>W: Native events
@@ -63,7 +65,7 @@ sequenceDiagram
     UI->>H: Read verified saved records when available
 ```
 
-This shows the usual path, not a required event order. A permission request can arrive before acceptance. A saved reply can arrive before the last preview. **Acceptance is not completion.** If the worker cannot confirm submission, Maestro preserves the uncertain draft instead of sending it again.
+This shows the usual path, not a required event order. A permission request can arrive before acceptance. A saved reply can arrive before the last preview. **Acceptance is not completion.** For example, Antigravity replies to `session/prompt` only when the turn ends. Its worker confirms that it wrote the request and tracks the pending request ID separately. If the worker cannot confirm submission, Maestro preserves the uncertain draft instead of sending it again.
 
 [The shared protocol](../src/managed.rs) handles worker actions. [Live updates](../src/managed/live.rs) coalesce previews in memory. [Approval handlers](../src/managed/approval.rs) turn supported requests into one-time tickets. A changed or expired ticket cannot authorize the next request. Esc closes the review without answering.
 
@@ -78,7 +80,7 @@ This shows the usual path, not a required event order. A permission request can 
 
 Delegation is local, experimental and off by default. The [delegation editor](../src/ui/delegation.rs) opens from `/delegation` or Ctrl+P before the first prompt. It reuses the native model and effort catalogs and the project file search. Saving changes only the in-memory draft. The [launcher](../src/managed/local.rs) checks the project and passes the selection to that parent worker using its process environment. The worker removes the delegation variables before starting the native CLI. A child worker cannot inherit the grant.
 
-The worker uses the same [scope checks](../docs/CONTRACT.md#experimental-delegation-tools) for the form and the optional developer configuration. A context-only probe cannot start tasks. Registering or listing tools never starts a task.
+The worker uses the same [scope checks](CONTRACT.md#experimental-delegation-tools) for the form and the optional developer configuration. A context-only probe cannot start tasks. Registering or listing tools never starts a task.
 
 ```mermaid
 flowchart TD
@@ -158,8 +160,28 @@ Quitting or suspending the interface leaves workers running. Reopen `/agents` to
 
 After a forced stop or crash, a surviving child checks its OS parent against its original launcher PID. It rejects a replacement owner and records `orphaned` for an active attempt. Discovery labels the child **Parent exited**. It remains available for inspection and explicit shutdown. This does not restore supervision or deliver its result. After the native agent exits, the surviving supervisor checks ownership again. Only a bound orphaned review with the matching journal identity can remove its [private directory](../src/managed/workspace.rs). The path must be under the temporary root and match the device and inode of the worker’s own working directory. Keep orphaned edits, unbound copies and uncertain workspaces. If no child survives to report the loss, an unfinished reservation can remain. Discovery never deletes files.
 
-Local execution has no terminal multiplexer dependency. [Rex discovery](../src/rex.rs) can list remote sessions. It does not provide remote worker launch, delegated execution or verified remote chat control.
+## Remote hosts: discovery only
+
+Local chats do not require Rex. `ma hosts` lists configured Rex hosts. For `ma -H <host> ls`, the [Rex adapter](../src/rex.rs) runs a [read-only Lua query](../src/discover.lua) against the selected server. It returns session and process metadata, not transcript text. A discovered block has no managed worker PID. Even a matching conversation UUID does not authorize prompts, approvals or shutdown.
+
+```mermaid
+flowchart LR
+    Client["ma"] -->|"ma ls"| Local["Local worker discovery"]
+    Local <-->|"Verify socket peer and worker"| Worker["Detached worker"]
+    Client -->|"ma -H HOST ls"| Rex["Rex CLI"]
+    Rex <-->|"Query session and process metadata"| Server["Selected Rex server"]
+    Rex -->|"Read-only results"| Client
+```
+
+### What the transport experiments established
+
+The [verification log](log.tsv) records tests on isolated Rex servers on one Mac, not on a second machine. These experiments are not part of the executable.
+
+- **Identity:** The [local connection check](../src/managed/local.rs) compares the worker’s reported PID with the operating system’s socket peer PID. On a forwarded socket the peer was the Rex forwarder, not the worker.
+- **Recovery:** All four native CLIs answered new requests after a clean reconnect. None recovered an interrupted reply. A Pi approval request lost during disconnection expired without appearing again. Reconnecting to a process does not restore its outstanding events.
+
+Maestro does not yet launch remote workers, read remote history or delegate across hosts. No remote helper or SSH execution path is implemented.
 
 ## Maintaining this guide
 
-Update the affected diagram, text and source links in the same change as the implementation. Keep planned behavior in the [product direction](../docs/PRODUCT.md) and [interaction design](../docs/UX.md). Record what was actually verified in the [log](../docs/log.tsv).
+Review this guide with every change. Update affected text, diagrams and source links in the same commit. Keep planned behavior in the [product direction](PRODUCT.md) and [interaction design](UX.md). Record what was actually verified in the [log](log.tsv).

@@ -4,11 +4,14 @@ Maestro is a chat-first terminal app. The user chooses a coding agent and a mode
 
 ## Before changing behavior
 
-1. Read [PRODUCT.md](docs/PRODUCT.md) for the goal, [UX.md](docs/UX.md) for the proposed interaction, and [CONTRACT.md](docs/CONTRACT.md) for integration and safety rules. [README.md](README.md) describes the current executable. Read [the architecture guide](doc/archetecture.md) for the current implementation. Check [log.tsv](docs/log.tsv) for verified progress and gaps.
+1. Read [PRODUCT.md](docs/PRODUCT.md) for the goal, [UX.md](docs/UX.md) for the proposed interaction, and [CONTRACT.md](docs/CONTRACT.md) for integration and safety rules. [README.md](README.md) describes the current executable. Read [the architecture guide](docs/archetecture.md) for the current implementation. Check [log.tsv](docs/log.tsv) for verified progress and gaps.
 2. Name the user action this change enables and what the user will see. For a new flow, show a terminal sketch and get agreement before implementing it. Ask if the documents conflict or a decision is still open.
 3. Build the smallest complete path from input to visible outcome, including failure and recovery. Do not expand an underlying subsystem just because it is available.
 4. At each milestone, demonstrate the path against the acceptance criteria. Record what you verified and what remains unproven in `docs/log.tsv`. A passing test suite alone does not establish that the product flow works.
-5. Keep [the architecture guide](doc/archetecture.md) current. Before finishing each change, compare the implementation with the guide. Update affected text, Mermaid diagrams and source links in the same change, especially for process ownership, protocols, permissions, storage, delegation and recovery.
+
+## Every change
+
+Check [the architecture guide](docs/archetecture.md) against the implementation before finishing any change, including documentation and configuration changes. Update affected text, Mermaid diagrams and source links in the same commit. Distinguish implemented behavior from experiments and proposals.
 
 ## Boundaries
 
