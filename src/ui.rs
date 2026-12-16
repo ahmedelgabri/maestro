@@ -1312,7 +1312,7 @@ fn browse(
                         options = Some(thread::spawn(move || spawn::Editor::open(target, Some(id))));
                     }
                     KeyCode::Char('x') => notice = " Only active tasks can be cancelled.".into(),
-                    KeyCode::Char('r') => notice = " Retry after the parent acknowledges a failed, cancelled or incomplete task.".into(),
+                    KeyCode::Char('r') => notice = " Retry requires confirmed delivery of a failed, cancelled or incomplete task.".into(),
                     _ => {}
                 }
             }

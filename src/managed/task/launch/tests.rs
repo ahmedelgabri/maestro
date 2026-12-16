@@ -9,7 +9,7 @@ use super::*;
 use crate::{
     Agent,
     managed::{
-        task::{acknowledge, collect},
+        task::{acknowledge, collect, identity},
         workers::{self, Activity},
     },
     storage,
@@ -275,7 +275,6 @@ fn run_child(parent: &Session, agent: Agent, binary: &Path) -> Result<()> {
         &["example"],
     )?;
     let dir = attempt.workspace.path().to_owned();
-    let id = attempt.id.clone();
     ensure!(
         matches!(managed::submit(parent, Action::End)?, Reply::Rejected),
         "An idle parent could end during child startup"
@@ -355,6 +354,6 @@ fn run_child(parent: &Session, agent: Agent, binary: &Path) -> Result<()> {
     let result = collect(&reopened, &current(parent)?, task)?;
     ensure!(result["child"]["agent"] == agent.id() && result.get("proposals").is_none());
     ensure!(collect(&reopened, &status, task).is_err());
-    acknowledge(&reopened, &status, &id)?;
+    acknowledge(&reopened, &identity(&status)?, &task.to_string(), result)?;
     Ok(())
 }

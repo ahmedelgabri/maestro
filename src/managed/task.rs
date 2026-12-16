@@ -369,23 +369,32 @@ fn collect(db: &Connection, parent: &Status, task: Uuid) -> Result<Value> {
     )?;
     let mut result: Value = serde_json::from_str(&result)?;
     result["request_id"] = json!(task.to_string());
-    result["next"] = json!({"name":"acknowledge","arguments":{"attempt":result["attempt"]}});
     tx.commit()?;
     Ok(result)
 }
 
-fn acknowledge(db: &Connection, parent: &Status, attempt: &str) -> Result<()> {
+// Only a native collect result can clear a claim. Compare the entire original
+// payload, including any proposed changes, in the same write as the transition.
+pub(super) fn acknowledge(
+    db: &Connection,
+    parent: &str,
+    request: &str,
+    mut result: Value,
+) -> Result<()> {
+    ensure!(result["request_id"] == request, "Wrong request");
+    result.as_object_mut().unwrap().remove("request_id");
+    let attempt = result["attempt"].as_str().context("Missing attempt")?;
     let updated = db.execute(
         "UPDATE attempts SET phase = 'delivered', result = NULL
-         WHERE attempt = ?1 AND parent = ?2 AND phase = 'sending'",
-        params![attempt, identity(parent)?],
+         WHERE parent = ? AND task = ? AND attempt = ? AND phase = 'sending' AND result = ?",
+        params![parent, request, attempt, result.to_string()],
     )?;
     ensure!(updated == 1, "No matching delivery");
     Ok(())
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::managed::Permissions;
     use std::{fs, path::Path};
@@ -409,6 +418,59 @@ mod tests {
             pid: std::process::id(),
             cwd: cwd.to_str().unwrap().into(),
             profile: [None, None, None],
+        }
+    }
+
+    pub(in crate::managed) struct Claim {
+        pub result: Value,
+        db: Connection,
+        _root: tempfile::TempDir,
+    }
+
+    impl Claim {
+        pub fn new(agent: Agent, live: &crate::managed::live::Broadcast) -> Result<Self> {
+            let root = tempfile::tempdir()?;
+            let path = root.path().join("tasks.sqlite3");
+            let db = Connection::open(&path)?;
+            let parent = worker(agent, root.path());
+            let request = Uuid::new_v4();
+            let attempt = Attempt::begin(
+                &db,
+                &parent,
+                request,
+                Agent::Pi,
+                parent.model.as_ref().unwrap(),
+                Access::Review,
+                &[],
+            )?;
+            let mut child = worker(Agent::Pi, attempt.workspace.path());
+            child.worker = attempt.worker.clone();
+            attempt.bind(&db, &child)?;
+            attempt.claim_prompt(&db, &child)?;
+            attempt.finish(&db, &child, Outcome::Answer("MAESTRO_COMPLETE\nverified"))?;
+            let result = collect(&db, &parent, request)?;
+            live.expect_receipt(
+                live.active_turn(),
+                request.to_string(),
+                identity(&parent)?,
+                Connection::open(path)?,
+            )?;
+            Ok(Self {
+                result,
+                db,
+                _root: root,
+            })
+        }
+
+        pub fn delivered(&self) -> bool {
+            let (phase, cleared): (String, bool) = self
+                .db
+                .query_row("SELECT phase, result IS NULL FROM attempts", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .unwrap();
+            assert_eq!(cleared, phase == "delivered");
+            cleared
         }
     }
 
@@ -496,7 +558,7 @@ mod tests {
             for_chat(&db, &chat, &[])?[0].activity,
             Activity::Unconfirmed
         );
-        acknowledge(&db, &parent, &attempt.id)?;
+        acknowledge(&db, &identity(&parent)?, &request.to_string(), result)?;
         assert_eq!(for_chat(&db, &chat, &[])?[0].activity, Activity::Incomplete);
         Ok(())
     }
@@ -561,10 +623,7 @@ mod tests {
             assert_eq!(result["child"]["conversation"], child.id);
             assert_eq!(result["request_id"], request.to_string());
             assert_eq!(result["attempt"], key);
-            assert_eq!(
-                result["next"],
-                json!({"name":"acknowledge","arguments":{"attempt":key}})
-            );
+            assert!(result.get("next").is_none());
             assert_eq!(result["outcome"], "completed");
             assert_eq!(result["finding"], "finding");
             assert_eq!(result["proposals"][0]["conflict"], true);
@@ -578,8 +637,17 @@ mod tests {
             drop(db);
             let db = Connection::open(&path)?;
             assert!(collect(&db, &parent, request).is_err());
-            assert!(acknowledge(&db, &child, &key).is_err());
-            acknowledge(&db, &parent, &key)?;
+            let request_id = request.to_string();
+            let owner = identity(&parent)?;
+            assert!(acknowledge(&db, &identity(&child)?, &request_id, result.clone()).is_err());
+            assert!(acknowledge(&db, &owner, &key, result.clone()).is_err());
+            for field in ["/attempt", "/finding", "/proposals/0/change/patch"] {
+                let mut changed = result.clone();
+                *changed.pointer_mut(field).unwrap() = json!("different");
+                assert!(acknowledge(&db, &owner, &request_id, changed).is_err());
+            }
+            acknowledge(&db, &owner, &request_id, result.clone())?;
+            assert!(acknowledge(&db, &owner, &request_id, result).is_err());
             assert!(collect(&db, &parent, request).is_err());
             assert!(open(&db, &parent).is_err());
         }

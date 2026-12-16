@@ -83,7 +83,7 @@ The worker uses the same [scope checks](../docs/CONTRACT.md#experimental-delegat
 ```mermaid
 flowchart TD
     F["New draft · /delegation"] -->|"Scope for one chat at launch"| W["Parent worker"]
-    P["Parent agent"] -->|"context · delegate · inspect · cancel · collect · acknowledge"| M["ma agent-tools · stdio MCP"]
+    P["Parent agent"] -->|"context · delegate · inspect · cancel · collect"| M["ma agent-tools · stdio MCP"]
     M <-->|"Authenticated socket"| W
     S["/spawn or explicit retry"] -->|"Local client · idle parent"| W
     W -->|"Check scope and launch consent"| L["Task launcher"]
@@ -93,7 +93,8 @@ flowchart TD
     C <-->|"Native protocol"| A["Child agent"]
     A -->|"Works in"| D
     C -->|"Public answer or failure"| W
-    W <-->|"Reserve, claim and acknowledge"| J[("Attempt journal")]
+    P -->|"Native collect result"| W
+    W <-->|"Reserve, claim and verify receipt"| J[("Attempt journal")]
     J -->|"Status metadata only"| UI["/workers and inline panel"]
     UI -->|"Inspect or confirm interrupt"| C
     UI -->|"Prefill eligible assignment"| S
@@ -106,7 +107,7 @@ flowchart TD
 3. **Isolate.** [Workspace preparation](../src/managed/workspace.rs) copies authorized regular text files as they exist on disk, including uncommitted changes. It does not share Git or Jujutsu metadata. A private copy prevents ordinary edit collisions. It does not confine processes, hooks or extensions.
 4. **Run.** [The launcher](../src/managed/task/launch.rs) verifies the child and its effective permissions, then claims one prompt before sending it. Children cannot delegate again. Only the launching worker can prompt or reconfigure a task child. Different children can run at the same time. The parent can inspect one request without claiming its result. For cancellation via MCP, the worker verifies the bound child, checks that the parent turn is still active and sends a launcher-only interrupt. The child's native outcome, not the interrupt request, determines the result.
 5. **Return.** [Native completion](../src/managed/completion.rs) identifies a terminal turn and its public answer. [The journal](../src/managed/task.rs) distinguishes the child's report from successful transport. Only an explicit completion report with a summary can produce `completed`. A partial or missing report produces `incomplete`. This is a self-report, not independent verification. Failed and cancelled turns have separate outcomes.
-6. **Compare or integrate.** The parent can discover running and pending request IDs through `context.tasks`, including manual launches absent from the transcript. The user can ask the parent to collect a manual result in a later turn. A claimed result includes `request_id` and the separate `acknowledge` call in `next`. A parent can answer without acknowledging. Review results never contain patches. Completed edits can include proposed changes and conflict flags relative to the original snapshot. The parent must recheck the project and apply changes through its own tools and permissions. Maestro does not apply patches automatically.
+6. **Compare or integrate.** The parent can discover running and pending request IDs through `context.tasks`, including manual launches absent from the transcript. The user can ask the parent to collect a manual result in a later turn. The parent worker checks native tool results for delivery. It does not depend on another model tool call. Review results never contain patches. Completed edits can include proposed changes and conflict flags relative to the original snapshot. The parent must recheck the project and apply changes through its own tools and permissions. Maestro does not apply patches automatically.
 
 ### Delivery is separate from task outcome
 
@@ -121,15 +122,24 @@ stateDiagram-v2
     running --> orphaned: Live child lost launcher
     unconfirmed --> orphaned: Live child lost launcher
     pending --> sending: Commit collection claim
-    sending --> delivered: Parent acknowledges
+    sending --> delivered: Exact native receipt
     delivered --> [*]
 ```
 
-The parent worker and request UUID identify a task. The attempt UUID identifies the result to acknowledge. A repeated request cannot start a second child. Acknowledgement clears the payload, not the outcome. A lost response after the collection claim leaves delivery unknown. Maestro never automatically replays it.
+The parent worker and request UUID identify a task. A repeated request cannot start a second child. After committing the claim and before replying, the [tool handler](../src/managed/task/tools.rs) registers the request and parent identity for the active turn. [Live state](../src/managed/live.rs) drops outstanding receipt checks when the turn ends. The durable claim survives.
+
+| Native parent | Evidence for receipt |
+| --- | --- |
+| [Pi](../src/managed.rs) | Match the registered `collect` call at tool execution start to the successful final `toolResult` message by call ID and name. |
+| [Claude Code](../src/managed/claude.rs) | Match a top-level assistant `tool_use` with its non-error `tool_result` by ID in the same session. Pi and Claude share [call tracking](../src/managed/parent.rs). |
+| [Codex](../src/managed/codex.rs) | Check the active thread and turn, registered server, arguments and completed MCP item with a single text result. |
+| [Antigravity](../src/managed/antigravity.rs) | Check the active ACP session and prompt, previously registered call ID, matching arguments and raw input. Require completed status and the same result in raw output and the text block. |
+
+The [journal](../src/managed/task.rs) checks the original parent identity, request, attempt, sending phase and entire stored JSON payload in one update. A match clears the payload, not the outcome. Missing, truncated or changed results leave delivery unknown. Maestro never replays them. A receipt proves delivery to the CLI, not that the model understood or used the finding.
 
 [Worker status](../src/managed/workers.rs) joins bound child metadata with live sessions. [The panel](../src/ui/workers.rs) never reads findings or patches. An idle child can be waiting. A pending result can already contain a failure. A delivered result can say **Incomplete**. Independent chats appear in `/agents`, not in the parent panel.
 
-The panel tracks the selected worker by ID across refreshes. The [client](../src/ui.rs) keeps the parent chat while inspecting a live child or its saved native history. A confirmed interrupt targets that verified child, without an MCP call or parent prompt. After an acknowledged failure, cancellation or incomplete result, the parent worker can supply the original assignment for review. Only explicit submission creates a fresh request, attempt and worker. The original journal entry stays separate.
+The panel tracks the selected worker by ID across refreshes. The [client](../src/ui.rs) keeps the parent chat while inspecting a live child or its saved native history. A confirmed interrupt targets that verified child, without an MCP call or parent prompt. After confirmed delivery of a failure, cancellation or incomplete result, the parent worker can supply the original assignment for review. Only explicit submission creates a fresh request, attempt and worker. The original journal entry stays separate.
 
 ## What survives a restart
 

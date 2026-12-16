@@ -93,7 +93,7 @@ try:
     reader = stream.makefile("rb")
     catalog = json.loads(reader.readline())
     assert not catalog["inherited"], "Native agent inherited worker delegation settings"
-    names = {"context", "delegate", "inspect", "cancel", "collect", "acknowledge"}
+    names = {"context", "delegate", "inspect", "cancel", "collect"}
     prefix = "mcp__maestro_" + worker.removeprefix("worker:")[:8] + "__"
     assert set(catalog["tools"]) == {"read"} | {prefix + name for name in names}, catalog
     extension = Path(catalog["extension"])
@@ -147,9 +147,13 @@ try:
         assert result["outcome"] == "cancelled" and result["child"]["conversation"] == child_id
         assert not directory.exists() and not child.exists()
         assert result["request_id"] == request_id
-        assert result["next"] == dict(name="acknowledge", arguments=dict(attempt=result["attempt"]))
-        assert tool(**result["next"])["status"] == "delivered"
-        assert tool("collect", target)["status"] == "delivered"
+        # This separate helper is not the native Pi tool executor. Reading
+        # its reply must not confirm delivery to the parent or allow replay.
+        assert "next" not in result
+        assert tool("collect", target) == dict(target, status="sending")
+        with sqlite3.connect(state / "state.sqlite3") as db:
+            assert db.execute("SELECT result IS NOT NULL FROM attempts WHERE attempt=?",
+                              (result["attempt"],)).fetchone() == (1,)
         assert not any(t["request_id"] == request_id for t in tool("context", {})["tasks"])
     last = str(uuid.uuid4())
     assert tool("delegate", dict(args, request_id=last))["status"] == "submitted"

@@ -265,6 +265,9 @@ impl Chat {
         let expected = id.to_owned();
         let stdin = Arc::downgrade(&chat.rpc.stdin);
         let reader = thread::spawn(move || -> Result<bool> {
+            let mut calls = registered
+                .as_ref()
+                .map(|s| super::parent::CollectCalls::new(&s.name));
             let mut result_error = false;
             let mut failed = false;
             for line in output.lines() {
@@ -310,6 +313,9 @@ impl Chat {
                         .or_else(|| event.get("permission_mode"))
                 {
                     let _ = mode_tx.send(reported_mode(value));
+                }
+                if let Some(calls) = &mut calls {
+                    calls.claude(&live, &event);
                 }
                 live.claude(&event);
                 match event["type"].as_str() {

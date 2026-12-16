@@ -878,7 +878,10 @@ pub fn serve(id: &str) -> Result<()> {
         ]);
     }
     // Pi reloads extensions from disk for the lifetime of the worker.
-    let _extension = parent::pi(&mut command, id)?;
+    let extension = parent::pi(&mut command, id)?;
+    let mut calls = extension
+        .as_ref()
+        .map(|_| parent::CollectCalls::new(&parent::server_name(id)));
     let mut child = command
         .args(["--mode", "rpc", "--session-id", id])
         .env_remove("OSC7577_TOKEN")
@@ -907,6 +910,9 @@ pub fn serve(id: &str) -> Result<()> {
         let mut failed = false;
         for line in output.lines() {
             let event: Value = serde_json::from_str(&line?)?;
+            if let Some(calls) = &mut calls {
+                calls.pi(&live, &event);
+            }
             live.update(&event);
             match event["type"].as_str() {
                 Some("response") if event["command"] == "prompt" => {

@@ -31,6 +31,7 @@ struct Progress {
     turn: u64,
     task: Option<super::completion::Turn>,
     assignments: BTreeMap<String, super::Assignment>,
+    receipts: BTreeMap<String, (String, rusqlite::Connection)>,
     version: u64,
     requests: VecDeque<Request>,
     unsupported: bool,
@@ -43,6 +44,19 @@ struct Progress {
 }
 
 impl Progress {
+    fn begin_turn(&mut self) {
+        self.turn += 1;
+        self.running = true;
+        self.receipts.clear();
+        self.unsupported = false;
+    }
+
+    fn end_turn(&mut self) {
+        self.running = false;
+        self.receipts.clear();
+        self.requests.clear();
+    }
+
     fn apply(&mut self, event: &Value) -> bool {
         if let Some(task) = &mut self.task {
             task.pi(event);
@@ -56,13 +70,10 @@ impl Progress {
                 self.requests.clear();
             }
             Some("agent_start" | "turn_start" | "agent_settled") => {
-                self.running = event["type"] != "agent_settled";
-                if event["type"] == "agent_settled" {
-                    self.requests.clear();
-                }
-                if event["type"] == "agent_start" {
-                    self.turn += 1;
-                    self.unsupported = false;
+                match event["type"].as_str() {
+                    Some("agent_start") => self.begin_turn(),
+                    Some("agent_settled") => self.end_turn(),
+                    _ => self.running = true,
                 }
                 self.started = None;
                 self.blocks.clear();
@@ -129,9 +140,7 @@ impl Progress {
         }
         match event["type"].as_str() {
             Some("command_lifecycle") if event["state"] == "queued" => {
-                self.turn += 1;
-                self.running = true;
-                self.unsupported = false;
+                self.begin_turn();
                 self.saved += 1;
             }
             Some("system") if event["subtype"] == "api_retry" => {
@@ -179,8 +188,7 @@ impl Progress {
                 self.saved += 1;
             }
             Some("result") => {
-                self.requests.clear();
-                self.running = false;
+                self.end_turn();
                 self.retry = None;
                 self.tools.clear();
                 self.blocks.clear();
@@ -199,11 +207,11 @@ impl Progress {
         let params = &event["params"];
         match event["method"].as_str() {
             Some("turn/started" | "turn/completed") => {
-                self.requests.clear();
-                self.running = event["method"] == "turn/started";
-                if self.running {
-                    self.turn += 1;
-                    self.unsupported = false;
+                if event["method"] == "turn/started" {
+                    self.requests.clear();
+                    self.begin_turn();
+                } else {
+                    self.end_turn();
                 }
                 self.tools.clear();
                 self.blocks.clear();
@@ -384,6 +392,49 @@ impl Broadcast {
         allowed
     }
 
+    pub fn expect_receipt(
+        &self,
+        turn: Option<u64>,
+        request: String,
+        parent: String,
+        db: rusqlite::Connection,
+    ) -> Result<()> {
+        let mut current = self.0.0.lock().unwrap();
+        anyhow::ensure!(
+            current.running && Some(current.turn) == turn,
+            "Parent turn ended"
+        );
+        current.receipts.insert(request, (parent, db));
+        Ok(())
+    }
+
+    pub fn received_content(&self, request: &str, content: &Value) {
+        if let Some([part]) = content.as_array().map(Vec::as_slice)
+            && part["type"] == "text"
+            && let Some(text) = part["text"].as_str()
+        {
+            self.received(request, text);
+        }
+    }
+
+    pub fn received(&self, request: &str, text: &str) {
+        let Ok(result) = serde_json::from_str::<Value>(text) else {
+            return;
+        };
+        // A parallel status check can finish after the actual claim.
+        if result["request_id"] != request || !result["attempt"].is_string() {
+            return;
+        }
+        let mut current = self.0.0.lock().unwrap();
+        if current.running
+            && let Some((parent, db)) = current.receipts.remove(request)
+        {
+            drop(current);
+            // Any mismatch or write failure leaves the durable claim uncertain.
+            let _ = super::task::acknowledge(&db, &parent, request, result);
+        }
+    }
+
     pub fn remember(&self, worker: String, assignment: super::Assignment) {
         self.0
             .0
@@ -456,11 +507,10 @@ impl Broadcast {
         let (state, changed) = &*self.0;
         let mut current = state.lock().unwrap();
         if running && !current.running {
-            current.turn += 1;
-            current.unsupported = false;
+            current.begin_turn();
         }
         if !running {
-            current.requests.clear();
+            current.end_turn();
         }
         if !running || current.saved != saved as u64 {
             current.blocks.clear();
@@ -469,7 +519,6 @@ impl Broadcast {
             current.blocks.entry(0).or_default().push_str(delta);
         }
         current.tools.clone_from(tools);
-        current.running = running;
         current.saved = saved as u64;
         current.version += 1;
         changed.notify_all();
@@ -548,6 +597,32 @@ impl Watch {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn parallel_status_does_not_consume_a_claim_and_receipts_expire_at_turn_end() -> Result<()> {
+        use super::super::task::tests::Claim;
+        let live = Broadcast::default();
+        live.update(&json!({"type":"agent_start"}));
+        let first = Claim::new(crate::Agent::Pi, &live)?;
+        let second = Claim::new(crate::Agent::Pi, &live)?;
+        let request = first.result["request_id"].as_str().unwrap();
+        live.received(
+            request,
+            &json!({"request_id":request,"status":"running"}).to_string(),
+        );
+        assert!(!first.delivered());
+        live.received(request, &first.result.to_string());
+        assert!(first.delivered());
+        live.update(&json!({"type":"agent_settled"}));
+        assert!(live.0.0.lock().unwrap().receipts.is_empty());
+        live.update(&json!({"type":"agent_start"}));
+        live.received(
+            second.result["request_id"].as_str().unwrap(),
+            &second.result.to_string(),
+        );
+        assert!(!second.delivered());
+        Ok(())
+    }
 
     #[test]
     fn local_approval_is_once_only_and_never_sent_to_the_agent() {

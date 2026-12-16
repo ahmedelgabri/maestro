@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     env, fs,
     io::{self, BufRead, BufReader, Write},
     os::unix::{fs::PermissionsExt, net::UnixStream},
@@ -11,7 +12,7 @@ use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use super::{Action, Status, TIMEOUT, local, receive, send, task::tools};
+use super::{Action, Status, TIMEOUT, live::Broadcast, local, receive, send, task::tools};
 use crate::Agent;
 
 pub(super) const TASK_TIMEOUT: Duration = Duration::from_secs(220);
@@ -43,10 +44,102 @@ impl Registered {
     }
 }
 
+pub(super) fn collect_id(args: &Value) -> Option<&str> {
+    if args.as_object()?.len() != 1 {
+        return None;
+    }
+    args["request_id"].as_str()
+}
+
+// Pi and Claude separate the call arguments from the result. Retain only
+// the request ID for each native call, never tool output or other arguments.
+pub(super) struct CollectCalls {
+    tool: String,
+    requests: BTreeMap<String, String>,
+}
+
+impl CollectCalls {
+    pub fn new(server: &str) -> Self {
+        Self {
+            tool: format!("mcp__{server}__collect"),
+            requests: BTreeMap::new(),
+        }
+    }
+
+    fn start(&mut self, id: &Value, name: &Value, args: &Value) {
+        if let Some(id) = id.as_str() {
+            self.requests.remove(id);
+            if name == &self.tool
+                && let Some(request) = collect_id(args)
+            {
+                self.requests.insert(id.into(), request.into());
+            }
+        }
+    }
+
+    fn finish(&mut self, live: &Broadcast, id: &Value, success: bool, content: &Value) {
+        if let Some(id) = id.as_str()
+            && let Some(request) = self.requests.remove(id)
+            && success
+        {
+            live.received_content(&request, content);
+        }
+    }
+
+    pub fn pi(&mut self, live: &Broadcast, event: &Value) {
+        let message = &event["message"];
+        match event["type"].as_str() {
+            Some("agent_start" | "agent_settled") => self.requests.clear(),
+            Some("tool_execution_start") => {
+                self.start(&event["toolCallId"], &event["toolName"], &event["args"]);
+            }
+            Some("message_end") if message["role"] == "toolResult" => {
+                self.finish(
+                    live,
+                    &message["toolCallId"],
+                    message["toolName"] == self.tool && message["isError"] == false,
+                    &message["content"],
+                );
+            }
+            _ => {}
+        }
+    }
+
+    pub fn claude(&mut self, live: &Broadcast, event: &Value) {
+        if event["type"] == "result" {
+            self.requests.clear();
+        }
+        let message = &event["message"];
+        if event["type"] != message["role"] {
+            return;
+        }
+        for part in message["content"].as_array().into_iter().flatten() {
+            match (event["type"].as_str(), part["type"].as_str()) {
+                (Some("assistant"), Some("tool_use")) => {
+                    self.start(&part["id"], &part["name"], &part["input"]);
+                }
+                (Some("user"), Some("tool_result")) => {
+                    self.finish(
+                        live,
+                        &part["tool_use_id"],
+                        part.get("is_error").is_none_or(|v| v == false),
+                        &part["content"],
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+pub(super) fn server_name(worker: &str) -> String {
+    // A fixed server name could merge with a native server's configuration.
+    format!("maestro_{}", &worker[..8])
+}
+
 pub(super) fn config(agent: Agent, worker: &str) -> Result<(Registered, Value)> {
     let path = local::socket(agent, worker)?;
-    // A fixed server name could merge with a native server's configuration.
-    let name = format!("maestro_{}", &worker[..8]);
+    let name = server_name(worker);
     let mut args = vec![json!("agent-tools"), json!(path)];
     let scope = tools::Scope::load();
     if scope.is_some() {
@@ -226,6 +319,48 @@ mod tests {
         let (peer, _) = listener.accept()?;
         authorize(&peer, nix::unistd::getppid().as_raw() as u32)?;
         assert!(authorize(&peer, std::process::id()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn only_matching_pi_and_claude_calls_confirm_receipt() -> Result<()> {
+        use super::super::task::tests::Claim;
+        for agent in [Agent::Pi, Agent::Claude] {
+            let live = Broadcast::default();
+            let mut calls = CollectCalls::new("maestro_test");
+            let tool = "mcp__maestro_test__collect";
+            if agent == Agent::Pi {
+                live.update(&json!({"type":"agent_start"}));
+            } else {
+                live.claude(&json!({"type":"command_lifecycle","state":"queued"}));
+            }
+            let claim = Claim::new(agent, &live)?;
+            let args = json!({"request_id":claim.result["request_id"]});
+            let content = json!([{"type":"text","text":claim.result.to_string()}]);
+            if agent == Agent::Pi {
+                calls.pi(&live, &json!({"type":"tool_execution_start","toolCallId":"a","toolName":tool,"args":args}));
+                let mut end = json!({"type":"message_end","message":{"role":"toolResult","toolName":tool,
+                    "toolCallId":"other","isError":false,"content":content}});
+                calls.pi(&live, &end);
+                assert!(!claim.delivered());
+                end["message"]["toolCallId"] = json!("a");
+                calls.pi(&live, &end);
+            } else {
+                calls.claude(
+                    &live,
+                    &json!({"type":"assistant","message":{"role":"assistant","content":[
+                    {"type":"tool_use","id":"a","name":tool,"input":args},
+                    {"type":"tool_use","id":"b","name":"mcp__other__collect","input":args}]}}),
+                );
+                let mut end = json!({"type":"user","message":{"role":"user","content":[
+                    {"type":"tool_result","tool_use_id":"b","content":content}]}});
+                calls.claude(&live, &end);
+                assert!(!claim.delivered());
+                end["message"]["content"][0]["tool_use_id"] = json!("a");
+                calls.claude(&live, &end);
+            }
+            assert!(claim.delivered());
+        }
         Ok(())
     }
 

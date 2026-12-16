@@ -408,11 +408,28 @@ impl State {
                     .iter()
                     .any(|key| update.get(key).is_some());
                 let finished = matches!(update["status"].as_str(), Some("completed" | "failed"));
-                let prior_call = if finished || revised {
-                    self.maestro_calls.remove(id).is_some()
+                let prior = if finished || revised {
+                    self.maestro_calls.remove(id)
                 } else {
-                    false
+                    None
                 };
+                if let Some(input) = &prior
+                    && input["ToolName"] == "collect"
+                    && update["sessionUpdate"] == "tool_call_update"
+                    && update["status"] == "completed"
+                    && update["kind"] == "execute"
+                    && update["name"] == "call_mcp_tool"
+                    && update["args"] == *input
+                    && update["rawInput"] == *input
+                    && let Some(request) = input["Arguments"]["request_id"].as_str()
+                    && let Some(text) = update["rawOutput"].as_str()
+                    && let Some([part]) = update["content"].as_array().map(Vec::as_slice)
+                    && part["type"] == "content"
+                    && part["content"]["type"] == "text"
+                    && part["content"]["text"] == text
+                {
+                    live.received(request, text);
+                }
                 if !finished && update["name"] == "call_mcp_tool" && name != "tool" {
                     self.maestro_calls.insert(id.into(), update["args"].clone());
                 }
@@ -454,7 +471,9 @@ impl State {
                         success,
                         changes,
                     });
-                } else if update.get("kind").is_some() || !self.tools.contains_key(id) || prior_call
+                } else if update.get("kind").is_some()
+                    || !self.tools.contains_key(id)
+                    || prior.is_some()
                 {
                     self.tools.insert(id.into(), name.into());
                 }
@@ -1127,6 +1146,47 @@ mod tests {
             json!({"sessionUpdate":"tool_call_update","toolCallId":"a","status":"failed"}),
         );
         assert!(!serde_json::to_string(&state.history)?.contains("revised"));
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_matching_completed_acp_call_confirms_delivery() -> Result<()> {
+        let live = Broadcast::default();
+        let mut state = active();
+        state.publish(&live, "");
+        state.registered = Some(super::super::parent::Registered {
+            name: "maestro_test".into(),
+            scope: Some(Default::default()),
+        });
+        let claim = super::super::task::tests::Claim::new(Agent::Antigravity, &live)?;
+        let input = json!({"ServerName":"maestro_test","ToolName":"collect",
+            "Arguments":{"request_id":claim.result["request_id"]}});
+        let mut call = json!({"sessionUpdate":"tool_call","kind":"execute","name":"call_mcp_tool",
+            "status":"in_progress","toolCallId":"a","args":input,"rawInput":input});
+        let start = call.clone();
+        observe(&mut state, &live, start.clone());
+        call["sessionUpdate"] = json!("tool_call_update");
+        call["status"] = json!("completed");
+        call["rawOutput"] = json!(claim.result.to_string());
+        call["content"] =
+            json!([{"type":"content","content":{"type":"text","text":call["rawOutput"]}}]);
+        state.update(&live, &json!({"sessionId":"other","update":call}));
+        for (field, value) in [
+            ("/toolCallId", json!("other")),
+            ("/status", json!("failed")),
+            ("/rawInput/ServerName", json!("other")),
+            ("/args/ToolName", json!("delegate")),
+            ("/rawOutput", json!("{")),
+            ("/content/0/content/type", json!("image")),
+        ] {
+            let mut wrong = call.clone();
+            *wrong.pointer_mut(field).unwrap() = value;
+            observe(&mut state, &live, wrong);
+            assert!(!claim.delivered());
+            observe(&mut state, &live, start.clone());
+        }
+        observe(&mut state, &live, call);
+        assert!(claim.delivered());
         Ok(())
     }
 

@@ -208,15 +208,17 @@ When a child starts, **Workers** appears above the composer. Press **Esc**, then
 - **Enter** opens the live child or its saved transcript, if available. **Esc** returns to the parent and its draft. Inspection does not collect the result.
 - **Ctrl+G** in the child reviews its native request. Use **Ctrl+G** in the parent for a launch or Claude workspace trust request. Approval is never automatic.
 - **x** asks to interrupt just the selected active child. **Keep running** is the default.
-- **r** opens a new attempt for an acknowledged **Failed**, **Cancelled** or **Incomplete** task while the parent is idle. Review or edit the prefilled assignment. **Esc** cancels. **Enter** starts a new, potentially billable task using current files. It does not replace the previous result.
+- **r** opens a new attempt for a **Failed**, **Cancelled** or **Incomplete** task once delivery is confirmed and the parent is idle. Review or edit the prefilled assignment. **Esc** cancels. **Enter** starts a new, potentially billable task using current files. It does not replace the previous result.
 
 The parent agent can check an individual task without collecting its result or ask to interrupt it. A cancellation request is not a confirmed cancellation. Check **Workers** for the outcome.
 
-The finished count includes unsuccessful turns. After the parent acknowledges a result, **Complete** means the child reported doing the full task and supplied a summary. **Incomplete** means it reported a limitation or did not confirm completion. The parent gets the explanation, not a patch. Maestro asks reviewers to check line numbers or cite a symbol or snippet. It cannot verify that a child's report is accurate.
+The finished count includes unsuccessful turns. After Maestro confirms receipt by the parent CLI, **Complete** means the child reported doing the full task and supplied a summary. **Incomplete** means it reported a limitation or did not confirm completion. The parent gets the explanation, not a patch. Maestro asks reviewers to check line numbers or cite a symbol or snippet. It cannot verify that a child's report is accurate.
 
 For an editing child, **Complete** refers to work in its private copy. It does not mean the project files changed. Maestro flags conflicts in the proposed changes. The parent reviews the proposals and uses its own tools to apply edits. Check the parent’s reply and the project diff to see what changed.
 
-**Result pending** means the parent has not collected the result. **Delivery unknown** means the result has been claimed but not acknowledged. Maestro does not resend it. Quitting the interface leaves the workers running. `/end` refuses to close a parent while a child is starting or running. Wait for the parent to collect the results before ending the chat. A crash or `/kill` can leave a child running. Look for **Parent exited** in `/agents` or `ma ls`. Inspect the child, then use `/end` when idle or confirm `/kill` to stop it. A new parent cannot take over or receive its result. The private copy can remain on disk.
+**Result pending** means the parent has not collected the result. **Delivery unknown** means the parent claimed the result but Maestro could not verify the full response in the parent CLI’s live events. The parent might still answer. Maestro never resends the result. A verified receipt does not prove that the model used the result correctly.
+
+Quitting the interface leaves the workers running. `/end` refuses to close a parent while a child is starting or running. Wait for the parent to collect the results before ending the chat. A crash or `/kill` can leave a child running. Look for **Parent exited** in `/agents` or `ma ls`. Inspect the child, then use `/end` when idle or confirm `/kill` to stop it. A new parent cannot take over or receive its result. The private copy can remain on disk.
 
 ## Local history and storage
 

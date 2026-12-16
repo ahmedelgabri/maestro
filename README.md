@@ -31,7 +31,7 @@ Press **Ctrl+P** to open the command picker without clearing your draft. Type `$
 
 Before the first prompt, use [`/delegation`](docs/USAGE.md#experimental-delegation) or **Ctrl+P** → **/delegation**. Use **↑/↓** to move and **Space** to change a setting. Turn on **Enabled**, choose a model for each child agent and select the files they may receive. Press **Enter** to save for this chat. No environment setup is required.
 
-For example, with Codex and Claude Code selected, ask: “Have Codex review the tests and Claude review the implementation. Compare their findings.” Follow both tasks in **Workers**.
+For example, with Codex and Claude Code selected, ask: “Have Codex review the tests and Claude review the implementation. Compare their findings.” Follow both tasks in **Workers**. Maestro checks the parent CLI’s tool results to confirm delivery. If it cannot verify a result, **Delivery unknown** stays visible and Maestro does not resend it.
 
 To assign a task yourself, open [`/spawn`](docs/USAGE.md#manual-tasks) while the parent is idle. Ask the parent to collect the result when it is ready. Use `/workers` to inspect a child, request cancellation or start a new attempt after an unsuccessful task.
 

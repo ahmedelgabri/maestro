@@ -58,6 +58,18 @@ impl Approvals {
                 if let Some(id) = item["id"].as_str() {
                     live.finish_item(id);
                     self.patches.remove(id);
+                    if let Some(server) = &self.registered
+                        && server.scope.is_some()
+                        && item["type"] == "mcpToolCall"
+                        && item["server"] == server.name
+                        && item["tool"] == "collect"
+                        && item["status"] == "completed"
+                        && item["error"].is_null()
+                        && item["environmentId"].is_null()
+                        && let Some(request) = super::parent::collect_id(&item["arguments"])
+                    {
+                        live.received_content(request, &item["result"]["content"]);
+                    }
                 }
             }
             Some("item/started" | "item/fileChange/patchUpdated") => {
@@ -502,6 +514,43 @@ pub fn serve(worker: &str, model: Model) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn receipt_requires_the_active_turn_and_registered_collect_result() -> Result<()> {
+        let live = Broadcast::default();
+        let mut approvals = Approvals {
+            registered: Some(super::super::parent::Registered {
+                name: "maestro_test".into(),
+                scope: Some(Default::default()),
+            }),
+            ..Default::default()
+        };
+        let start = json!({"method":"turn/started","params":{"turn":{"id":"active"}}});
+        approvals.observe(&live, &start);
+        live.codex(&start);
+        let claim = super::super::task::tests::Claim::new(Agent::Codex, &live)?;
+        let event = json!({"method":"item/completed","params":{"turnId":"active","item":{
+            "id":"call","type":"mcpToolCall","server":"maestro_test","tool":"collect",
+            "arguments":{"request_id":claim.result["request_id"]},"status":"completed",
+            "result":{"content":[{"type":"text","text":claim.result.to_string()}]}
+        }}});
+        for (field, value) in [
+            ("/params/turnId", "old"),
+            ("/params/item/server", "other"),
+            ("/params/item/tool", "inspect"),
+            ("/params/item/status", "failed"),
+            ("/params/item/arguments/request_id", "other"),
+            ("/params/item/result/content/0/text", "{"),
+        ] {
+            let mut other = event.clone();
+            *other.pointer_mut(field).unwrap() = json!(value);
+            approvals.observe(&live, &other);
+            assert!(!claim.delivered());
+        }
+        approvals.observe(&live, &event);
+        assert!(claim.delivered());
+        Ok(())
+    }
 
     #[test]
     fn codex_maestro_approval_uses_the_native_request_not_an_item_id() {
