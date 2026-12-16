@@ -115,6 +115,21 @@ fn identity(status: &Status) -> Result<String> {
     })?)
 }
 
+// A parent can finish its own turn before its children. The supervisor still
+// owns their monitoring threads and private copies until shutdown is confirmed.
+pub(super) fn supervising(worker: &str) -> Result<bool> {
+    let db = crate::storage::state()?;
+    if !db.table_exists(None, "attempts")? {
+        return Ok(false);
+    }
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM attempts
+         WHERE parent_worker = ? AND phase IN ('reserved', 'running'))",
+        [worker],
+        |row| row.get(0),
+    )?)
+}
+
 impl Attempt {
     // The request ID is stable across redelivery. Reserve the worker before
     // spawning it, so a crash cannot turn a repeated request into a second launch.

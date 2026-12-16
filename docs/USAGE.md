@@ -192,11 +192,13 @@ A native approval for a Maestro tool is separate from launch consent. Use **Ctrl
 
 When a child starts, **Workers** appears above the composer. Press **Esc**, then **w** to collapse or expand it. Press **i** to resume typing. Narrow terminals show a summary. For a child waiting on native approval, open that worker in `/agents` and press **Ctrl+G**. For a launch or Claude workspace trust request, use **Ctrl+G** in the parent chat. Both default to **Decline**.
 
-The finished count includes unsuccessful turns. After the parent acknowledges a result, **Complete** means the child reported doing the full task and supplied a summary. **Incomplete** means it reported a limitation or did not confirm completion. The parent gets the explanation, not a patch. Maestro cannot verify that a child's report is accurate.
+The parent agent can check an individual task without collecting its result or ask to interrupt it. A cancellation request is not a confirmed cancellation. Check **Workers** for the outcome.
+
+The finished count includes unsuccessful turns. After the parent acknowledges a result, **Complete** means the child reported doing the full task and supplied a summary. **Incomplete** means it reported a limitation or did not confirm completion. The parent gets the explanation, not a patch. Maestro asks reviewers to check line numbers or cite a symbol or snippet. It cannot verify that a child's report is accurate.
 
 For an editing child, **Complete** refers to work in its private copy. It does not mean the project files changed. Maestro flags conflicts in the proposed changes. The parent reviews the proposals and uses its own tools to apply edits. Check the parent’s reply and the project diff to see what changed.
 
-**Result pending** means the parent has not collected the result. **Delivery unknown** means the result has been claimed but not acknowledged. Maestro does not resend it. Quitting the interface leaves the workers running. Do not end the parent while children are active. Stopping the parent worker can leave children running independently and prevent cleanup or delivery.
+**Result pending** means the parent has not collected the result. **Delivery unknown** means the result has been claimed but not acknowledged. Maestro does not resend it. Quitting the interface leaves the workers running. `/end` refuses to close a parent while a child is starting or running. Wait for the parent to collect the results before ending the chat. A crash or `/kill` can leave children running independently and prevent cleanup or delivery.
 
 ## Local history and storage
 

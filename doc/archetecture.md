@@ -83,11 +83,12 @@ The worker uses the same [scope checks](../docs/CONTRACT.md#experimental-delegat
 ```mermaid
 flowchart TD
     F["New draft · /delegation"] -->|"Scope for one chat at launch"| W["Parent worker"]
-    P["Parent agent"] -->|"context · delegate · collect · acknowledge"| M["ma agent-tools · stdio MCP"]
+    P["Parent agent"] -->|"context · delegate · inspect · cancel · collect · acknowledge"| M["ma agent-tools · stdio MCP"]
     M <-->|"Authenticated socket"| W
     W -->|"Check active turn, scope and consent"| L["Task launcher"]
     L -->|"Copy authorized files"| D["Private directory"]
     L -->|"Bind identity and submit once"| C["Child worker"]
+    W -->|"Verify task and inspect or interrupt"| C
     C <-->|"Native protocol"| A["Child agent"]
     A -->|"Works in"| D
     C -->|"Public answer or failure"| W
@@ -99,7 +100,7 @@ flowchart TD
 1. **Plan.** The parent agent chooses the task, child and files. [parent.rs](../src/managed/parent.rs) serves the same Model Context Protocol (MCP) tools for all four agents. Pi loads a temporary [embedded extension](../src/managed/maestro.ts) for that worker only. The other adapters register the helper through their native launch or session settings.
 2. **Authorize.** The worker verifies the helper's process relationship to its agent. [Task tools](../src/managed/task/tools.rs) check the active parent turn, canonical project, allowed agent and model, file list and review or edit access. Optional Ask first consent precedes copying. Native approvals and Claude workspace trust are separate decisions.
 3. **Isolate.** [Workspace preparation](../src/managed/workspace.rs) copies authorized regular text files as they exist on disk, including uncommitted changes. It does not share Git or Jujutsu metadata. A private copy prevents ordinary edit collisions. It does not confine processes, hooks or extensions.
-4. **Run.** [The launcher](../src/managed/task/launch.rs) verifies the child and its effective permissions, then claims one prompt before sending it. Children cannot delegate again. Only the launching worker can prompt or reconfigure a task child. Different children can run at the same time.
+4. **Run.** [The launcher](../src/managed/task/launch.rs) verifies the child and its effective permissions, then claims one prompt before sending it. Children cannot delegate again. Only the launching worker can prompt or reconfigure a task child. Different children can run at the same time. The parent can inspect one request without claiming its result. For cancellation, the worker verifies the bound child, checks that the parent turn is still active and sends a launcher-only interrupt. The child's native outcome, not the interrupt request, determines the result.
 5. **Return.** [Native completion](../src/managed/completion.rs) identifies a terminal turn and its public answer. [The journal](../src/managed/task.rs) distinguishes the child's report from successful transport. Only an explicit completion report with a summary can produce `completed`. A partial or missing report produces `incomplete`. This is a self-report, not independent verification. Failed and cancelled turns have separate outcomes.
 6. **Compare or integrate.** The parent collects and acknowledges each result, then answers the user. Review results never contain patches. Completed edits can include proposed changes and conflict flags relative to the original snapshot. The parent must recheck the project and apply changes through its own tools and permissions. Maestro does not apply patches automatically.
 
@@ -130,7 +131,7 @@ The parent worker and request UUID identify a task. The attempt UUID identifies 
 | `state.sqlite3` | Drafts, preferences, reading positions, marks, recent projects, delivery flags and task journal | Reopen the same [local state](../src/storage.rs). This is not a disposable cache. Drafts and pending results may contain project data. |
 | Worker memory | Live preview, outstanding approval tickets and live Antigravity edit details | Reconnect to the same worker. These details are not reconstructed from terminal output. |
 
-Quitting or suspending the interface leaves workers running. Reopen `/agents` to reconnect. Confirm `/end` for an idle worker or `/kill` to interrupt and stop it. **Do not end a parent with active children.** If the parent process dies, children can outlive it. The journal alone cannot restore supervision. Maestro retains a private copy if it cannot verify shutdown.
+Quitting or suspending the interface leaves workers running. Reopen `/agents` to reconnect. Confirm `/end` for an idle worker or `/kill` to interrupt and stop it. The [worker](../src/managed.rs) rejects `/end` while its journal has a reserved or running child, even if the parent agent is idle. A forced stop or crash can still leave children running. The journal alone cannot restore supervision. Maestro retains a private copy if it cannot verify shutdown.
 
 Local execution has no terminal multiplexer dependency. [Rex discovery](../src/rex.rs) can list remote sessions. It does not provide remote worker launch, delegated execution or verified remote chat control.
 

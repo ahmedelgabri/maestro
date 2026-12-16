@@ -268,7 +268,9 @@ impl Chat {
             return Ok(Some(
                 match result.context("Chat not ended. Check /chats.")? {
                     Outcome::Accepted => Completion::Ended,
-                    Outcome::Rejected => Notice(" Agent is busy. Chat still open."),
+                    Outcome::Rejected => {
+                        Notice(" Chat still open. Check the agent and its workers.")
+                    }
                     Outcome::Unknown | Outcome::Selected(_) => {
                         Notice(" Shutdown unconfirmed. Check /chats.")
                     }
@@ -360,10 +362,11 @@ impl Chat {
             | Action::Watch
             | Action::ParentContext
             | Action::ParentTool(_)
+            | Action::CancelTask
             | Action::TaskResult
             | Action::Decide { .. }
             | Action::Transcript(_)
-            | Action::Review(_) => unreachable!("Not a write"),
+            | Action::Review(_) => unreachable!("Not a composer action"),
         };
         self.pending = Some(Delivery {
             kind,

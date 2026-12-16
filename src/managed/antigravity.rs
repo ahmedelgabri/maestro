@@ -345,7 +345,7 @@ impl State {
         self.publish(live, "");
     }
 
-    fn tool_name(&self, tool: &Value) -> &'static str {
+    fn tool_name<'a>(&self, tool: &'a Value) -> &'a str {
         match tool["kind"].as_str() {
             // ACP also tags MCP calls as execute. A title is not proof of the server or input.
             Some("execute") if tool["name"] == "call_mcp_tool" => {
@@ -359,13 +359,7 @@ impl State {
                     && let Some(name) = args["ToolName"].as_str()
                     && server.review(name, &args["Arguments"]).is_some()
                 {
-                    return match name {
-                        "context" => "context",
-                        "delegate" => "delegate",
-                        "collect" => "collect",
-                        "acknowledge" => "acknowledge",
-                        _ => "tool",
-                    };
+                    return name;
                 }
                 "tool"
             }
@@ -419,7 +413,7 @@ impl State {
                 } else {
                     false
                 };
-                if !finished && matches!(name, "context" | "delegate" | "collect" | "acknowledge") {
+                if !finished && update["name"] == "call_mcp_tool" && name != "tool" {
                     self.maestro_calls.insert(id.into(), update["args"].clone());
                 }
                 // Invalidate a pending decision before computing a replacement diff.
@@ -1231,6 +1225,21 @@ mod tests {
             json!({"sessionUpdate":"tool_call_update","toolCallId":"a","args":{}}),
         );
         assert!(live.answer(&ticket, 1).is_none());
+
+        for name in ["inspect", "cancel"] {
+            let input = json!({"ServerName":"maestro_test","ToolName":name,
+                "Arguments":{"request":args["request"]}});
+            let tool = &mut event["params"]["toolCall"];
+            tool["args"] = input.clone();
+            tool["rawInput"] = input;
+            observe(&mut state, &live, tool.clone());
+            assert!(state.permission(&live, &event).is_none());
+            let ticket = reconnect(&live)?.ticket.unwrap();
+            let review = live.review(&ticket).unwrap();
+            assert!(review.details.contains(args["request"].as_str().unwrap()));
+            assert_eq!(review.choices, ["Decline", "Allow once"]);
+            assert!(live.answer(&ticket, 0).is_some());
+        }
         Ok(())
     }
 

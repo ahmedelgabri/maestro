@@ -57,6 +57,7 @@ pub enum Action {
     Abort,
     ParentContext,
     ParentTool(Value),
+    CancelTask,
     TaskResult,
     Watch,
     Review(String),
@@ -483,7 +484,7 @@ impl Rpc {
         // A task remains visible for inspection and one-time approvals. A second
         // client must not reconfigure it or submit another prompt via /agents.
         let child = env::var("MAESTRO_TASK_WORKER").as_deref() == Ok(worker);
-        if matches!(action, Action::TaskResult)
+        if matches!(action, Action::TaskResult | Action::CancelTask)
             || child
                 && matches!(
                     action,
@@ -497,6 +498,7 @@ impl Rpc {
             }
         }
         match action {
+            Action::CancelTask => return Ok(Some((stream, Action::Abort))),
             Action::TaskResult => send(stream.get_mut(), &self.live.completion())?,
             Action::ParentContext | Action::ParentTool(_) => {
                 let allowed = !child
@@ -567,6 +569,9 @@ impl Rpc {
                         .as_ref()
                         .is_none_or(|p| p.current == Permission::Unconfirmed) =>
             {
+                send(stream.get_mut(), &false)?;
+            }
+            Action::End if parent::enabled() && task::supervising(worker)? => {
                 send(stream.get_mut(), &false)?;
             }
             Action::End | Action::SetModel(_) | Action::Prompt { .. } if self.live.blocked() => {

@@ -37,7 +37,7 @@ Delegation is experimental and off by default. **Automatic** can start agents wi
 
 ## Leave and return
 
-**Quitting Maestro leaves agents running.** Press **Esc** then **q** to quit. Run `ma` again and open `/agents` to reconnect. Use `/end` to close an idle chat or `/kill` to stop a busy or unresponsive worker. Both require confirmation.
+**Quitting Maestro leaves agents running.** Press **Esc** then **q** to quit. Run `ma` again and open `/agents` to reconnect. Use `/end` to close an idle chat or `/kill` to stop a busy or unresponsive worker. Both require confirmation. `/end` keeps the parent open while children start or run. A forced stop can leave children running without their parent.
 
 From the shell, `ma ls` lists live workers. Use `ma show worker:<uuid>` for a running chat or `ma show --agent <agent> <conversation-uuid>` from the original project for saved history. Worker IDs and conversation IDs can differ.
 

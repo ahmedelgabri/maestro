@@ -136,8 +136,10 @@ impl Request {
         let params = &event["params"];
         let tool = &params["toolCall"];
         let mut request = match (active, tool["kind"].as_str()?) {
-            ("context" | "delegate" | "collect" | "acknowledge", "execute")
-                if tool["status"] == "pending" =>
+            (_, "execute")
+                if tool["name"] == "call_mcp_tool"
+                    && tool["args"]["ToolName"] == active
+                    && tool["status"] == "pending" =>
             {
                 Self::new(id, registered?.review(active, &tool["args"]["Arguments"])?)
             }

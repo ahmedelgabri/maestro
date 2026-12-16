@@ -188,7 +188,13 @@ wire_api="responses"
             permission: Permission::Native,
             task_review: None,
         };
-        let worker = start.spawn(binary, None)?;
+        let scope = managed::Delegation {
+            project: start.cwd.into(),
+            models: [(child.id().into(), model(child))].into(),
+            files: vec!["example".into()],
+            ..Default::default()
+        };
+        let worker = start.spawn(binary, Some(&scope))?;
         let parent = start
             .ready(&worker)
             .with_context(|| format!("Parent {agent:?}"))?;
@@ -205,7 +211,17 @@ wire_api="responses"
             }
             Ok(())
         });
-        local::stop(&parent)?;
+        if result.is_ok() {
+            ensure!(matches!(
+                managed::submit(&parent, Action::End)?,
+                Reply::Accepted
+            ));
+        } else if local::socket(agent, start.id)?
+            .with_extension("stop")
+            .exists()
+        {
+            local::stop(&parent)?;
+        }
         assert!(worker.reaper.join().unwrap()?.success());
         result.with_context(|| format!("Child {child:?}"))?;
         assert!(local::discover()?.sessions.is_empty());
@@ -260,6 +276,10 @@ fn run_child(parent: &Session, agent: Agent, binary: &Path) -> Result<()> {
     )?;
     let dir = attempt.workspace.path().to_owned();
     let id = attempt.id.clone();
+    ensure!(
+        matches!(managed::submit(parent, Action::End)?, Reply::Rejected),
+        "An idle parent could end during child startup"
+    );
     let child = attempt.launch(&db, parent, binary, approval(agent, &dir)?.as_ref())?;
     let run = (|| -> Result<Outcome<'static>> {
         ensure!(
@@ -267,6 +287,10 @@ fn run_child(parent: &Session, agent: Agent, binary: &Path) -> Result<()> {
                 && !dir.join("private").exists()
         );
         let target = &child.target;
+        ensure!(
+            matches!(managed::submit(parent, Action::End)?, Reply::Rejected),
+            "An idle parent could end while supervising a child"
+        );
         ensure!(model(agent).accepts(target.model.as_ref().unwrap()));
         ensure!(target.permissions.as_ref().map(|p| p.current) == child.attempt.permission);
         let other = test_process()?

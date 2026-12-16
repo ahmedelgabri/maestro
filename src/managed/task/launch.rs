@@ -176,7 +176,9 @@ impl Bound {
         let files = serde_json::to_string(&self.attempt.workspace.paths())?;
         let instruction = match self.attempt.access {
             Access::Review => {
-                "Review only. Do not edit files. Read the assigned files before reporting findings."
+                "Review only. Do not edit files. Read the assigned files before reporting findings. \
+                 Cite relative paths. Verify line numbers against numbered source (count blank \
+                 lines); otherwise name the symbol or quote the relevant code instead."
             }
             Access::Edit => "Edit only the authorized files in this private copy.",
         };

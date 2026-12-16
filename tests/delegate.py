@@ -93,7 +93,7 @@ try:
     reader = stream.makefile("rb")
     catalog = json.loads(reader.readline())
     assert not catalog["inherited"], "Native agent inherited worker delegation settings"
-    names = {"context", "delegate", "collect", "acknowledge"}
+    names = {"context", "delegate", "inspect", "cancel", "collect", "acknowledge"}
     prefix = "mcp__maestro_" + worker.removeprefix("worker:")[:8] + "__"
     assert set(catalog["tools"]) == {"read"} | {prefix + name for name in names}, catalog
     extension = Path(catalog["extension"])
@@ -124,12 +124,22 @@ try:
             assert child_catalog["tools"] == ["read"] and "extension" not in child_catalog
             observed.add(child_catalog["child"])
     assert observed == set(children.values())
+    for name in ("inspect", "cancel"):
+        assert "error" in tool(name, dict(request=str(uuid.uuid4())))
     for request, child_id in children.items():
         child = state / ("pi-" + child_id + ".sock")
         directory = Path(action(child)["cwd"])
         assert directory.parent == test and not (directory / "AGENTS.md").exists()
-        assert action(child, "Abort")
-        result = tool("collect", dict(request=request))
+        target = dict(request=request)
+        assert tool("inspect", target) == dict(target, status="running", agent="pi", activity="working")
+        assert action(child, "CancelTask") is False
+        assert tool("cancel", target)["status"] == "cancellation requested"
+        deadline = time.monotonic() + 5
+        while tool("inspect", target)["status"] != "pending":
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        assert tool("cancel", target) == dict(target, status="pending")
+        result = tool("collect", target)
         assert result["outcome"] == "cancelled" and result["child"]["conversation"] == child_id
         assert not directory.exists() and not child.exists()
         assert tool("acknowledge", dict(attempt=result["attempt"]))["status"] == "delivered"
