@@ -188,6 +188,7 @@ try:
 finally:
     assert action(path.with_suffix(".stop"), "stop")
 assert not path.exists()
+assert not Path(original["cwd"]).exists(), "Orphaned review copy survived confirmed stop"
 
 # The stop reply precedes the supervisor returning and dropping the extension.
 deadline = time.monotonic() + 5

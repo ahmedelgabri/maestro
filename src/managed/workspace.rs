@@ -140,6 +140,19 @@ impl Workspace {
         })
     }
 
+    pub fn remove_orphan(path: &Path, cwd: &File) -> Result<()> {
+        ensure!(
+            path.parent() == Some(std::env::temp_dir().canonicalize()?.as_path())
+                && path
+                    .file_name()
+                    .is_some_and(|s| s.as_encoded_bytes().starts_with(b"ma-task-"))
+                && same_directory(path, cwd)?,
+            "Orphan workspace changed"
+        );
+        fs::remove_dir_all(path)?;
+        Ok(())
+    }
+
     // An uncertain startup or shutdown must not remove a live worker's cwd.
     pub fn worker_active(&mut self, active: bool) {
         self.dir.disable_cleanup(active);
@@ -236,6 +249,22 @@ mod tests {
             fs::read_to_string(source.join("src/main.rs"))?,
             "parent continued\n"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn orphan_cleanup_never_removes_a_replacement_directory() -> Result<()> {
+        let project = tempfile::tempdir()?;
+        let copy = Workspace::prepare(project.path(), &[])?;
+        let moved = project.path().join("moved");
+        fs::rename(copy.path(), &moved)?;
+        fs::create_dir(copy.path())?;
+        assert!(Workspace::remove_orphan(copy.path(), &copy.child).is_err());
+        assert!(copy.path().is_dir());
+        fs::remove_dir(copy.path())?;
+        symlink(&moved, copy.path())?;
+        assert!(Workspace::remove_orphan(copy.path(), &copy.child).is_err());
+        fs::remove_file(copy.path())?;
         Ok(())
     }
 

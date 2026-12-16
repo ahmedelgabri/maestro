@@ -5,7 +5,7 @@ pub(super) mod tools;
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -131,6 +131,28 @@ pub(super) fn orphan(worker: &str) -> Result<()> {
         [worker],
     )?;
     Ok(())
+}
+
+pub(super) fn finish_orphan(agent: Agent, worker: &str, id: &str) -> Result<()> {
+    // The launcher may have exited during our final wait, after the last poll.
+    orphan(worker)?;
+    // An editing copy may contain the only surviving version of a change.
+    let saved: Option<String> = crate::storage::state()?
+        .query_row(
+            "SELECT child FROM attempts WHERE child_worker = ? AND phase = 'orphaned'
+         AND editing = 0 AND child IS NOT NULL",
+            [worker],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(saved) = saved else { return Ok(()) };
+    let child: Status = serde_json::from_str(&saved)?;
+    let current = super::status(agent, worker, id, "managed", None)?;
+    ensure!(
+        child.same_target(&super::local::session(agent, current)),
+        "Orphan identity changed"
+    );
+    Workspace::remove_orphan(Path::new(&child.cwd), &std::fs::File::open(".")?)
 }
 
 pub(super) fn label_orphans(sessions: &mut [crate::Session]) -> Result<()> {

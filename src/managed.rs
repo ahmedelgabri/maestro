@@ -827,7 +827,8 @@ fn supervise(
     let listener = UnixListener::bind(&path)?;
     let socket = WorkerSocket(path);
     let ending = listen(listener, handle);
-    let mut supervised = env::var("MAESTRO_TASK_WORKER").as_deref() == Ok(worker);
+    let task_worker = env::var("MAESTRO_TASK_WORKER").as_deref() == Ok(worker);
+    let mut supervised = task_worker;
     let mut stop = None;
     let exit = loop {
         if supervised && task::owner().is_none() {
@@ -857,6 +858,10 @@ fn supervise(
     };
     drop(socket);
     drop(control);
+    if task_worker && task::owner().is_none() {
+        // Cleanup is best effort. A disk error cannot undo a verified agent exit.
+        let _ = task::finish_orphan(agent, worker, id);
+    }
     if let Some((mut client, _)) = stop {
         let _ = send(&mut client, &true);
     } else if let Ok(mut client) = ending.try_recv() {
