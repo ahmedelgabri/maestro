@@ -6,7 +6,7 @@ use std::path::Path;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, params};
 
-use super::{Access, Attempt, Outcome, identity, startup_failed};
+use super::{Access, Attempt, COMPLETE, INCOMPLETE, Outcome, identity, startup_failed};
 use crate::{
     Session,
     managed::{self, Action, ClaudeWorkspace, Outcome as Reply, Permission, Status, local},
@@ -173,13 +173,29 @@ impl Bound {
                 && status.permissions == self.target.permissions,
             "Child changed"
         );
+        let files = serde_json::to_string(&self.attempt.workspace.paths())?;
         let instruction = match self.attempt.access {
-            Access::Review => "Review only. Do not edit files.",
+            Access::Review => {
+                "Review only. Do not edit files. Read the assigned files before reporting findings."
+            }
             Access::Edit => "Edit only the authorized files in this private copy.",
+        };
+        let read_hint = match (self.attempt.agent, &self.attempt.access) {
+            (crate::Agent::Codex, Access::Review) => {
+                " Read-only prohibits writes, not reads. If there is no dedicated file reader, \
+                 use a permitted read-only shell command (tools.exec_command via functions.exec \
+                 when available). Do not request broader access."
+            }
+            _ => "",
         };
         self.attempt.claim_prompt(db, &status)?;
         let action = Action::Prompt {
-            text: format!("{instruction}\n\n{task}"),
+            text: format!(
+                "{instruction}{read_hint}\nAuthorized paths relative to your working directory: {files}\n\n\
+                 {task}\n\nStart your final answer with exactly one status line: \
+                 {COMPLETE} only if you performed the full task, or {INCOMPLETE} if blocked or partial. \
+                 On subsequent lines summarize what you checked or changed, findings and any limitations."
+            ),
             model: status.model.context("Unknown child model")?,
             skill: None,
         };
@@ -209,7 +225,7 @@ impl Bound {
             return self.finish(
                 db,
                 match &outcome {
-                    Completion::Completed(text) => Outcome::Completed(text),
+                    Completion::Completed(text) => Outcome::Answer(text),
                     Completion::Cancelled => Outcome::Cancelled,
                     Completion::Failed => Outcome::Failed,
                 },
@@ -221,7 +237,7 @@ impl Bound {
         let status = current(&self.target);
         self.attempt.shutdown(self.worker, Some(&self.target))?;
         let status = status?;
-        if matches!(outcome, Outcome::Completed(_)) && status.state != "idle" {
+        if matches!(outcome, Outcome::Answer(_)) && status.state != "idle" {
             return self.attempt.finish(db, &status, Outcome::Failed);
         }
         self.attempt.finish(db, &status, outcome)

@@ -149,6 +149,10 @@ impl Workspace {
         self.dir.path()
     }
 
+    pub fn paths(&self) -> Vec<&str> {
+        self.baseline.keys().map(String::as_str).collect()
+    }
+
     pub fn proposals(&self) -> Result<Vec<Proposal>> {
         ensure!(
             same_directory(&self.project, &self.source)?

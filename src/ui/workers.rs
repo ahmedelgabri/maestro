@@ -20,6 +20,7 @@ fn status(worker: &Worker) -> (&'static str, Color) {
         Working => ("Reviewing", Color::Green),
         Waiting => ("Waiting", Color::Gray),
         Cancelled => ("Cancelled", Color::Gray),
+        Incomplete => ("Incomplete", Color::Yellow),
         Complete => ("Complete", Color::Green),
     }
 }
@@ -52,6 +53,7 @@ pub(super) fn render(
             matches!(
                 w.activity,
                 Activity::Complete
+                    | Activity::Incomplete
                     | Activity::Failed
                     | Activity::Cancelled
                     | Activity::Pending
@@ -106,28 +108,40 @@ mod tests {
     use crate::Agent;
     use ratatui::{Terminal, backend::TestBackend};
 
-    #[test]
-    fn collapsing_preserves_approval_status_and_gives_space_back_to_history() -> Result<()> {
+    fn panel(activity: Activity, width: u16, collapsed: bool, rows: u16) -> Result<String> {
         let workers = Ok(vec![Worker {
             agent: Agent::Antigravity,
             id: "01234567-abcd-4123-a000-000000000000".into(),
-            activity: Activity::Blocked,
+            activity,
             editing: false,
         }]);
+        let mut terminal = Terminal::new(TestBackend::new(width, 10))?;
+        terminal.draw(|frame| {
+            let history = render(frame, frame.area(), &workers, collapsed, Some("Esc w"));
+            assert_eq!(history.height, 10 - rows);
+        })?;
+        Ok(terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect())
+    }
+
+    #[test]
+    fn a_finished_review_can_be_incomplete_even_in_the_summary() -> Result<()> {
+        let full = panel(Activity::Incomplete, 76, false, 2)?;
+        assert!(full.contains("1 of 1 finished") && full.contains("Incomplete"));
+        assert!(!full.contains("Complete"));
+        assert!(panel(Activity::Incomplete, 40, false, 1)?.contains("1/1 · Incomplete"));
+        Ok(())
+    }
+
+    #[test]
+    fn collapsing_preserves_approval_status_and_gives_space_back_to_history() -> Result<()> {
         for (width, collapsed, rows) in [(76, false, 2), (76, true, 1), (40, false, 1)] {
-            let mut terminal = Terminal::new(TestBackend::new(width, 10))?;
-            terminal.draw(|frame| {
-                let area = frame.area();
-                let history = render(frame, area, &workers, collapsed, Some("Esc w"));
-                assert_eq!(history.height, 10 - rows);
-            })?;
-            let text: String = terminal
-                .backend()
-                .buffer()
-                .content()
-                .iter()
-                .map(|c| c.symbol())
-                .collect();
+            let text = panel(Activity::Blocked, width, collapsed, rows)?;
             assert!(text.contains("Needs approval"));
             assert_eq!(text.contains("Antigravity"), rows == 2);
             assert_eq!(text.contains("Esc w"), width == 76);

@@ -14,6 +14,7 @@ pub enum Activity {
     Working,
     Waiting,
     Failed,
+    Incomplete,
     Cancelled,
     Complete,
 }
@@ -86,6 +87,7 @@ pub(super) fn for_chat(
             "unconfirmed" => Disconnected,
             "delivered" => match row.get_ref(5)?.as_str()? {
                 "completed" => Complete,
+                "incomplete" => Incomplete,
                 "failed" => Failed,
                 "cancelled" => Cancelled,
                 _ => anyhow::bail!("Unknown child outcome"),

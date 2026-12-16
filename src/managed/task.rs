@@ -69,9 +69,27 @@ fn manual_mode(agent: Agent) -> Option<Permission> {
 }
 
 enum Outcome<'a> {
-    Completed(&'a str),
+    Answer(&'a str),
     Cancelled,
     Failed,
+}
+
+const COMPLETE: &str = "MAESTRO_COMPLETE";
+const INCOMPLETE: &str = "MAESTRO_INCOMPLETE";
+
+// A successful native turn can still be a refusal. Do not infer the result
+// from free-form prose, or treat a missing report as success.
+fn report(answer: &str) -> (bool, &str) {
+    let answer = answer.trim();
+    let Some((status, body)) = answer.split_once('\n') else {
+        return (false, answer);
+    };
+    let body = body.trim();
+    match status.trim_end() {
+        COMPLETE if !body.is_empty() => (true, body),
+        INCOMPLETE => (false, body),
+        _ => (false, answer),
+    }
 }
 
 struct Attempt {
@@ -241,15 +259,20 @@ impl Attempt {
             "attempt":self.id,
         });
         match outcome {
-            Outcome::Completed(finding) => {
+            Outcome::Answer(answer) => {
                 let proposals = self.workspace.proposals()?;
                 ensure!(
                     self.access == Access::Edit || proposals.is_empty(),
                     "Review modified files"
                 );
-                result["outcome"] = json!("completed");
+                let (complete, finding) = report(answer);
                 result["finding"] = json!(crate::plain_lines(finding));
-                result["proposals"] = json!(proposals);
+                if complete {
+                    result["outcome"] = json!("completed");
+                    result["proposals"] = json!(proposals);
+                } else {
+                    result["outcome"] = json!("incomplete");
+                }
             }
             Outcome::Cancelled => result["outcome"] = json!("cancelled"),
             Outcome::Failed => result["outcome"] = json!("failed"),
@@ -339,6 +362,25 @@ mod tests {
     }
 
     #[test]
+    fn completion_requires_an_explicit_report_and_a_public_summary() {
+        assert_eq!(
+            report("MAESTRO_COMPLETE\r\nNo defects found."),
+            (true, "No defects found.")
+        );
+        assert_eq!(
+            report("MAESTRO_INCOMPLETE\nAccess denied."),
+            (false, "Access denied.")
+        );
+        for text in [
+            "MAESTRO_COMPLETE",
+            "MAESTRO_COMPLETE\n  ",
+            "Quote:\nMAESTRO_COMPLETE\nok",
+        ] {
+            assert!(!report(text).0);
+        }
+    }
+
+    #[test]
     fn inline_workers_follow_the_bound_chat_and_not_an_idle_or_reused_process() -> Result<()> {
         use crate::Session;
         use crate::managed::workers::{Activity, for_chat};
@@ -390,17 +432,21 @@ mod tests {
             for_chat(&db, &chat, &live)?[0].activity,
             Activity::Disconnected
         );
-        attempt.finish(&db, &child, Outcome::Completed("not for the worker strip"))?;
+        let refusal = "I can’t review test_shipping.py. No reading tool is available.";
+        attempt.finish(&db, &child, Outcome::Answer(refusal))?;
         drop(db);
         let db = Connection::open(&path)?;
         assert_eq!(for_chat(&db, &chat, &[])?[0].activity, Activity::Pending);
-        collect(&db, &parent, request)?;
+        let result = collect(&db, &parent, request)?;
+        assert_eq!(result["outcome"], "incomplete");
+        assert_eq!(result["finding"], refusal);
+        assert!(result.get("proposals").is_none());
         assert_eq!(
             for_chat(&db, &chat, &[])?[0].activity,
             Activity::Unconfirmed
         );
         acknowledge(&db, &parent, &attempt.id)?;
-        assert_eq!(for_chat(&db, &chat, &[])?[0].activity, Activity::Complete);
+        assert_eq!(for_chat(&db, &chat, &[])?[0].activity, Activity::Incomplete);
         Ok(())
     }
 
@@ -448,7 +494,7 @@ mod tests {
             child.id = id;
             fs::write(attempt.workspace.path().join("example"), "proposal\n")?;
             fs::write(&file, "parent changed\n")?;
-            attempt.finish(&db, &child, Outcome::Completed("finding"))?;
+            attempt.finish(&db, &child, Outcome::Answer("MAESTRO_COMPLETE\nfinding"))?;
             assert!(attempt.finish(&other, &child, Outcome::Failed).is_err());
             let key = attempt.id.clone();
             drop((db, other, attempt));
@@ -464,6 +510,7 @@ mod tests {
             assert_eq!(result["child"]["conversation"], child.id);
             assert_eq!(result["task"], request.to_string());
             assert_eq!(result["attempt"], key);
+            assert_eq!(result["outcome"], "completed");
             assert_eq!(result["finding"], "finding");
             assert_eq!(result["proposals"][0]["conflict"], true);
             assert!(
@@ -594,11 +641,11 @@ mod tests {
         child.permissions = Some(Permissions::live(Agent::Claude, Permission::AcceptEdits));
         assert!(
             attempt
-                .finish(&db, &child, Outcome::Completed("wrong mode"))
+                .finish(&db, &child, Outcome::Answer("wrong mode"))
                 .is_err()
         );
         child.permissions = Some(Permissions::live(Agent::Claude, Permission::Default));
-        attempt.finish(&db, &child, Outcome::Completed("verified"))?;
+        attempt.finish(&db, &child, Outcome::Answer("verified"))?;
         parent.permissions = Some(Permissions::live(Agent::Codex, Permission::ReadOnly));
         assert!(collect(&db, &parent, request).is_err());
         parent.permissions = Some(Permissions::live(Agent::Codex, Permission::Workspace));
@@ -630,7 +677,7 @@ mod tests {
         attempt.finish(&db, &child, Outcome::Cancelled)?;
         assert!(
             attempt
-                .finish(&db, &child, Outcome::Completed("late"))
+                .finish(&db, &child, Outcome::Answer("late"))
                 .is_err()
         );
         let reader = Connection::open(&path)?;
@@ -701,7 +748,7 @@ mod tests {
         assert!(attempt.claim_prompt(&db, &child).is_err());
         assert!(
             attempt
-                .finish(&db, &child, Outcome::Completed("stale"))
+                .finish(&db, &child, Outcome::Answer("stale"))
                 .is_err()
         );
         child.pid -= 1;
@@ -714,7 +761,7 @@ mod tests {
         fs::write(attempt.workspace.path().join("example"), "unexpected")?;
         assert!(
             attempt
-                .finish(&db, &child, Outcome::Completed("unsafe"))
+                .finish(&db, &child, Outcome::Answer("unsafe"))
                 .is_err()
         );
         attempt.finish(&db, &child, Outcome::Failed)?;

@@ -76,7 +76,7 @@ Keep a draft independent of a running agent. Once attached, bind the chat to the
 5. **Return.** Deliver an attributed outcome and the intended result, not raw events, to the verified parent through a supported tool result or notification. Treat child text as untrusted data, not authority. If the parent is busy or unavailable, keep the result pending. Never inject text into the user's composer. Track acceptance separately from completion and do not replay uncertain deliveries.
 6. **Reconnect.** Recover relationships and delivery status from durable Maestro state and reconcile against native agent state. Restore drafts and reading positions separately. Never infer success from process exit or idle status alone.
 
-### Isolated editing workspaces (test only)
+### Isolated editing workspaces
 
 Support Git, Jujutsu (including colocated repositories) and directories without a VCS. Start from the authorized files on disk, including uncommitted changes. Do not assume Git, require a clean checkout, copy repository metadata, register a linked worktree or create a shared Jujutsu workspace. A child must not have a writable link to the original repository.
 
@@ -93,6 +93,10 @@ Start from the child's native configuration. Reject unverified or bypass child m
 - **Review:** Use Read-only for Codex and Plan for Claude Code and Antigravity. Pi has no native permission mode. Restrict its editing tools where possible and never accept review patches. Tool filtering is not a security boundary.
 - **Edit:** Retain compatible modes within the same adapter. Do not translate automatic approval between different agents. Use at most Workspace write with user review for Codex, Manual for Claude Code or Default for Antigravity. Pi keeps its own tools and checks. Do not treat Pi as having a verified approval mode.
 - **Incompatible modes:** Refuse a task when the required restriction is unavailable. For example, Claude Code's Don't ask cannot be combined with Plan or carried over to a different agent.
+
+Give each child the authorized paths relative to its private directory. Ask reviewers to inspect the files. A read-only Codex child can use a permitted command to read them if no dedicated reader is available. Do not change its permissions to make a review succeed.
+
+A successful native turn is not proof of completed work. Ask the child to put `MAESTRO_COMPLETE` or `MAESTRO_INCOMPLETE` on the first line of its final answer, followed by a public summary. Only the explicit completion line with a nonempty summary qualifies for `completed`. For an incomplete or missing report, send `incomplete` with the public explanation and no proposed changes. Do not classify arbitrary prose as success. The parent must treat an incomplete review as a limitation, not evidence that the files have no defects.
 
 The state database holds a pending outcome, including any public finding and proposed changes, until the same parent claims it. Commit the delivery state before returning the result. If the connection breaks after that commit, do not resend. Explicit acknowledgement clears the stored result. A confirmed startup failure has no child conversation. A timeout is not a confirmed failure.
 

@@ -182,6 +182,8 @@ A native approval for a Maestro tool is separate from launch consent. Use **Ctrl
 
 When a child starts, **Workers** appears above the composer. Press **Esc**, then **w** to collapse or expand it. Press **i** to resume typing. Narrow terminals show a summary. For a child waiting on native approval, open that worker in `/agents` and press **Ctrl+G**. For a launch or Claude workspace trust request, use **Ctrl+G** in the parent chat. Both default to **Decline**.
 
+The finished count includes unsuccessful turns. After the parent acknowledges a result, **Complete** means the child reported doing the full task and supplied a summary. **Incomplete** means it reported a limitation or did not confirm completion. The parent gets the explanation, not a patch. Maestro cannot verify that a child's report is accurate.
+
 **Result pending** means the parent has not collected the result. **Delivery unknown** means the result has been claimed but not acknowledged. Maestro does not resend it. Quitting the interface leaves the workers running. Do not end the parent while children are active. Stopping the parent worker can leave children running independently and prevent cleanup or delivery.
 
 ## Local history and storage
