@@ -10,7 +10,7 @@ use rusqlite::{OptionalExtension, params};
 use super::draft::Draft;
 use crate::{
     Agent, Session,
-    managed::{Model, Permission},
+    managed::{Delegation, Model, Permission},
     storage,
 };
 
@@ -21,6 +21,7 @@ pub(super) struct Home {
     pub editing: bool,
     pub model: Option<Model>,
     pub permission: Permission,
+    pub delegation: Option<Delegation>,
 }
 
 fn project_key(cwd: &str) -> serde_json::Result<String> {
@@ -135,6 +136,7 @@ impl Home {
         crate::project::remember(&db, &cwd)?;
         Ok(Self {
             permission: saved_permission(&db, &cwd, agent)?,
+            delegation: Delegation::for_project(&cwd),
             cwd,
             agent,
             draft,
@@ -180,6 +182,7 @@ impl Home {
         tx.commit()?;
         if cwd.is_none_or(|path| path == self.cwd) {
             if agent != self.agent {
+                self.delegation = None;
                 self.permission = saved_permission(&db, cwd.unwrap_or(&self.cwd), agent)?;
             }
             self.agent = agent;
@@ -223,6 +226,11 @@ impl Home {
             .unwrap_or_else(|| "Choose model".into());
         frame.render_widget(
             Line::from(vec![
+                if self.delegation.is_some() {
+                    " Delegation on ·".yellow()
+                } else {
+                    "".into()
+                },
                 format!(" {} ", self.agent.label()).bold(),
                 " · ".dim(),
                 label.cyan(),

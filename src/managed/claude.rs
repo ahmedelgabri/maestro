@@ -196,7 +196,7 @@ impl Chat {
         permission: Permission,
     ) -> Result<(Self, Child, thread::JoinHandle<Result<bool>>)> {
         ClaudeWorkspace::authorize(cwd, approval)?;
-        let mut command = Command::new("claude");
+        let mut command = super::agent_command(Agent::Claude);
         command.current_dir(cwd).args([
             "--print",
             "--verbose",

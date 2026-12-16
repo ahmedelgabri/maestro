@@ -3,7 +3,7 @@ use std::{
     env,
     io::{BufRead, BufReader},
     os::unix::net::UnixStream,
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     sync::{Arc, Mutex, OnceLock, mpsc},
     thread,
 };
@@ -145,7 +145,7 @@ struct Server {
 
 impl Server {
     fn connect(cwd: &str, worker: Option<&str>) -> Result<(Self, Child)> {
-        let mut command = Command::new("codex");
+        let mut command = super::agent_command(Agent::Codex);
         command.args(["app-server", "--stdio"]);
         let mut approvals = Approvals::default();
         if let Some(worker) = worker

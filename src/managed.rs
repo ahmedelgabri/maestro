@@ -20,6 +20,7 @@ pub mod workers;
 pub use skills::{invocation, skills};
 
 mod task;
+pub(crate) use task::tools::Scope as Delegation;
 mod workspace;
 
 pub use live::{Preview, Watch};
@@ -104,6 +105,16 @@ impl Status {
     }
 }
 
+// Only the supervisor owns the grant. A command run by the agent must not
+// enable delegation for another Maestro process.
+fn agent_command(agent: Agent) -> Command {
+    let mut command = Command::new(agent.id());
+    command
+        .env_remove("MAESTRO_AGENT_TOOLS")
+        .env_remove("MAESTRO_DELEGATION");
+    command
+}
+
 pub fn profile(agent: Agent) -> [Option<std::ffi::OsString>; 3] {
     if agent == Agent::Antigravity {
         return ["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"].map(env::var_os);
@@ -179,7 +190,7 @@ fn pi_lookup(cwd: &str, method: &str) -> Result<Value> {
 }
 
 fn pi_query(cwd: &str, method: &str, model: Option<&Model>) -> Result<(Value, Option<String>)> {
-    let mut command = Command::new("pi");
+    let mut command = agent_command(Agent::Pi);
     if let Some(model) = model {
         command.args(["--provider", &model.provider, "--model", &model.id]);
     }
@@ -828,7 +839,7 @@ pub fn serve(id: &str) -> Result<()> {
     // A terminal hangup must not terminate a chat after its TUI has exited.
     nix::unistd::setsid()?;
     ensure!(crate::is_conversation_id(id), "Invalid worker ID");
-    let mut command = Command::new("pi");
+    let mut command = agent_command(Agent::Pi);
     if env::var("MAESTRO_TASK_REVIEW").as_deref() == Ok(id) {
         // Exclude known writers without enabling tools the user has disabled.
         command.args([

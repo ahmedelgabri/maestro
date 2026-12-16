@@ -4,7 +4,7 @@ use std::{
     io::{BufRead, BufReader},
     os::unix::net::UnixStream,
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     sync::{Arc, Mutex, mpsc},
     thread,
 };
@@ -47,7 +47,7 @@ fn model(id: &str) -> Option<Model> {
 }
 
 pub(super) fn models(cwd: &str) -> Result<Vec<Model>> {
-    let output = Command::new("agy")
+    let output = super::agent_command(Agent::Antigravity)
         .arg("models")
         .current_dir(cwd)
         .stdin(Stdio::null())
@@ -116,7 +116,7 @@ fn catalog(result: &Value, cwd: &Path, home: &Path) -> Result<Vec<Skill>> {
 
 pub(super) fn skills(cwd: &Path) -> Result<Vec<Skill>> {
     // Older versions can treat a print-mode command as a paid prompt.
-    let version = Command::new("agy")
+    let version = super::agent_command(Agent::Antigravity)
         .arg("--version")
         .current_dir(cwd)
         .stdin(Stdio::null())
@@ -127,7 +127,7 @@ pub(super) fn skills(cwd: &Path) -> Result<Vec<Skill>> {
                 .is_ok_and(|v| v >= semver::Version::new(1, 5, 16)),
         "Shared skills require agy 1.5.16 or later."
     );
-    let output = Command::new("agy")
+    let output = super::agent_command(Agent::Antigravity)
         .args(["--output-format", "json", "-p", "/skills"])
         .current_dir(cwd)
         .stdin(Stdio::null())
@@ -847,7 +847,7 @@ pub fn serve(worker: &str, model: Model) -> Result<()> {
     local::socket(Agent::Antigravity, worker)?;
     let cwd = env::current_dir()?;
     let permission = Permission::receive(Agent::Antigravity)?;
-    let mut child = Command::new("agy")
+    let mut child = super::agent_command(Agent::Antigravity)
         .args(["acp", "--stdio"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

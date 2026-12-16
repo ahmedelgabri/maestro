@@ -26,6 +26,7 @@ pub(super) enum AfterTrust {
 pub(super) enum Choice {
     Trust(Box<ClaudeWorkspace>, AfterTrust),
     Agents,
+    Delegation,
     Models,
     Select(Agent),
     Effort,
@@ -45,6 +46,7 @@ pub(super) enum Choice {
     ConfirmKill(Box<Session>),
     Cancel,
     Literal(String),
+    ToggleFile(String),
     Skill(String, String),
 }
 
@@ -56,6 +58,7 @@ enum Mode {
     Slash,
     Skills,
     Files,
+    AllowedFiles,
     Project(String),
     Confirm,
 }
@@ -119,6 +122,10 @@ impl Picker {
                 ("/agents   All live agents".into(), Choice::Overview),
                 ("/chats    Browse chats".into(), Choice::Chats),
                 ("/new      New chat".into(), Choice::New),
+                (
+                    "/delegation   Configure child agents".into(),
+                    Choice::Delegation,
+                ),
             ],
         );
         if managed {
@@ -167,8 +174,20 @@ impl Picker {
     }
 
     pub fn files(cwd: String) -> Self {
+        Self::project_files(cwd, None)
+    }
+
+    pub fn allowed_files(cwd: String, selected: &[String]) -> Self {
+        Self::project_files(cwd, Some(selected.iter().cloned().collect()))
+    }
+
+    fn project_files(cwd: String, selected: Option<std::collections::HashSet<String>>) -> Self {
         let mut picker = Self::new("Project files", Vec::new());
-        picker.mode = Mode::Files;
+        picker.mode = if selected.is_some() {
+            Mode::AllowedFiles
+        } else {
+            Mode::Files
+        };
         picker.lookup = Some(thread::spawn(move || {
             let files = std::process::Command::new("rg")
                 .current_dir(cwd)
@@ -199,6 +218,10 @@ impl Picker {
             Ok(paths
                 .into_iter()
                 .map(|path| {
+                    if let Some(selected) = &selected {
+                        let mark = if selected.contains(path) { "✓" } else { " " };
+                        return (format!("{mark} {path}"), Choice::ToggleFile(path.into()));
+                    }
                     let reference =
                         if path.contains(char::is_whitespace) || path.contains(['"', '\\']) {
                             format!("@{path:?} ")
@@ -520,7 +543,8 @@ impl Picker {
             KeyCode::Enter
                 if self.lookup.is_some()
                     && (self.prefix().is_some()
-                        || (self.mode == Mode::Effort && !self.query.is_empty())) =>
+                        || (matches!(self.mode, Mode::Effort | Mode::AllowedFiles)
+                            && !self.query.is_empty())) =>
             {
                 // An incoming skill can outrank a fuzzy match, but never an exact command.
                 if self.mode == Mode::Slash
@@ -607,6 +631,7 @@ impl Picker {
             Mode::Slash => super::prompt(frame, detail, " /", &self.query),
             Mode::Skills => super::prompt(frame, detail, " $", &self.query),
             Mode::Files => super::prompt(frame, detail, " @", &self.query),
+            Mode::AllowedFiles => super::prompt(frame, detail, " Toggle file › ", &self.query),
             Mode::Search | Mode::Effort | Mode::Permissions(_) => {
                 super::prompt(frame, detail, " Search › ", &self.query)
             }
@@ -628,7 +653,7 @@ impl Picker {
             let message = match self.mode {
                 Mode::Project(_) => " Reading directories…",
                 Mode::Skills => " Reading skills…",
-                Mode::Files => " Finding files…",
+                Mode::Files | Mode::AllowedFiles => " Finding files…",
                 Mode::Effort => " Reading effort levels…",
                 _ => " Reading models…",
             };
@@ -708,6 +733,23 @@ mod tests {
             let mut menu = Picker::agents();
             menu.paste(agent.label());
             assert!(matches!(menu.key(KeyCode::Enter)?, Some(Choice::Select(a)) if a==agent));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn delegation_is_an_exact_command_even_with_a_skill_of_the_same_name() -> Result<()> {
+        for slash in [true, false] {
+            let mut menu = Picker::commands(slash, false);
+            menu.options.push((
+                "/delegation".into(),
+                Choice::Skill("delegation".into(), "/test".into()),
+            ));
+            menu.paste("delegation");
+            assert!(matches!(
+                menu.key(KeyCode::Enter)?,
+                Some(Choice::Delegation)
+            ));
         }
         Ok(())
     }

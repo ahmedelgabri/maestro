@@ -188,7 +188,7 @@ wire_api="responses"
             permission: Permission::Native,
             task_review: None,
         };
-        let worker = start.spawn(binary)?;
+        let worker = start.spawn(binary, None)?;
         let parent = start
             .ready(&worker)
             .with_context(|| format!("Parent {agent:?}"))?;

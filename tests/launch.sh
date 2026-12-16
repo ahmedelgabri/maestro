@@ -19,7 +19,7 @@ export XDG_STATE_HOME="$root/state" XDG_CACHE_HOME="$root/cache"
 export HOME="$root/home" PI_CODING_AGENT_DIR="$root/pi" PI_OFFLINE=1
 export REX_SERVER="unix://$root/no-rex.sock"
 unset REX_CLIENT REX_SESSION REX_BLOCK PI_CODING_AGENT_SESSION_DIR
-unset OPENAI_API_KEY CODEX_API_KEY OPENAI_BASE_URL MAESTRO_TEST_MISSING_KEY
+unset OPENAI_API_KEY CODEX_API_KEY OPENAI_BASE_URL MAESTRO_TEST_MISSING_KEY MAESTRO_DELEGATION
 unset AGY_ADC_AUTH GEMINI_API_KEY GOOGLE_API_KEY GOOGLE_APPLICATION_CREDENTIALS GOOGLE_GEMINI_BASE_URL
 export CODEX_HOME="$root/codex"
 export CLAUDE_CONFIG_DIR="$root/claude" CLAUDE_CODE_TMPDIR="$root/tmp"
@@ -148,6 +148,24 @@ def check_model(agent, worker, conversation, model, effort, mode=None):
         assert json.loads(reader.readline()) is False
         reader.close()
         assert status["model"]["id"] == model and status["model"]["effort"] == effort, status["model"]
+
+
+def delegation(agent, title, query):
+    agents = ["pi", "codex", "claude", "agy"]
+    index = agents.index(agent)
+    down = b"\x1b[B"
+    expect("Delegation · this chat", b"/delegation\r")
+    expect("Choose at least one child model", b" \r")
+    expect("Ask first", down + b" ")
+    expect(title, down * (2 + index) + b" ", timeout=12)
+    expect("Delegation · this chat", query + b"\r")
+    if agent == "pi":
+        expect("Low", b"e")
+        expect("Alternative · High", b"high\r")
+    expect("Select at least one file", b"\r")
+    expect("sample file.txt", down * (len(agents) - index) + b" smpl")
+    expect("Select files… (1)", b"\r")
+    expect("Delegation enabled", b"\r")
 
 
 def permissions(mode, *, live=False):
@@ -334,6 +352,16 @@ try:
     expect("Path or search", b"/prj\r")
     expect("Alternative · Low", b"\x1b[200~" + os.getcwdb() + b"\x1b[201~\r")
     expect("Draft cleared", b"\x03")
+    expect("Delegation · this chat", b"unchanged\x10dlgt\r")
+    expect("Review and edit", b"\x1b[B\x1b[B ")
+    expect("unchanged", b"\x1b")
+    expect("Draft cleared", b"\x03")
+    delegation("pi", "Alternative", b"alternative")
+    expect("retry 1", b"scope test\r")
+    expect("Pi is idle", b"\x03")
+    expect("Use /new", b"\x10delegation\r")
+    expect("End this Pi chat?", b"/end\r")
+    expect("Chat ended", b"\x1b[B\r")
     if shutil.which("codex"):
         expect("· Agent", b"/agent\r")
         expect("GPT-6 Luna", b"cdx\r")
@@ -347,6 +375,7 @@ try:
         expect("Permissions ·", b"\x10permissions\r")
         expect("Cancel", b"bypass\r")
         expect("Write a prompt", b"\r")
+        delegation("codex", "GPT-6 Luna", b"gpt-6-luna")
         expect("/shine", b"/shn")
         expect("$shine", b"\r")
         expect("Accepted by Codex", b"codex check\r")
@@ -463,6 +492,7 @@ try:
         expect("Write a prompt", b"sonnet\r")
         permissions("Plan")
         effort("low")
+        delegation("claude", "Claude Sonnet", b"sonnet")
         expect("Project test skill", b"$shn")
         expect("$shine", b"\r")
         expect("retry 1", b"claude check\r")
@@ -550,6 +580,7 @@ try:
         expect("Write a prompt", b"3.1-pro-low\r")
         permissions("Plan")
         effort("low")
+        delegation("agy", "Gemini 3.1 Pro", b"3.1-pro-low")
         expect("User test skill", b"$mdl")
         expect("Write a prompt", b"\x1b")
         expect("/shine", b"/shn")

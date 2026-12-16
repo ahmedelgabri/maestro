@@ -68,7 +68,7 @@ impl Attempt {
         };
         let start = self
             .verify_parent(db, parent, "reserved")
-            .and_then(|_| launch.spawn(binary));
+            .and_then(|_| launch.spawn(binary, None));
         let worker = match start {
             Ok(worker) => worker,
             Err(error) => {

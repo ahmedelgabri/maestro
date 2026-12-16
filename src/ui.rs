@@ -2,6 +2,7 @@ mod approval;
 mod browser;
 mod chat;
 mod choices;
+mod delegation;
 mod draft;
 mod home;
 mod markdown;
@@ -388,6 +389,7 @@ fn browse(
     let cwd = crate::project::resolve(&std::env::current_dir()?)?;
     let mut home = Home::new(cwd.clone())?;
     let mut picker: Option<Picker> = None;
+    let mut delegation: Option<delegation::Editor> = None;
     let mut review: Option<approval::Panel> = None;
     let mut deciding: Option<thread::JoinHandle<Result<managed::Outcome>>> = None;
     let mut approvals = std::collections::HashMap::<String, managed::ClaudeWorkspace>::new();
@@ -403,9 +405,10 @@ fn browse(
     'browse: loop {
         quit_until = quit_until.filter(|deadline| Instant::now() < *deadline);
         if let Some(p) = &mut picker {
-            let current = match &chat {
-                Some(c) => c.target.model.as_ref(),
-                None => home.model.as_ref(),
+            let current = match (&delegation, &chat) {
+                (Some(editor), _) => editor.child_model().map(|(_, m)| m),
+                (_, Some(c)) => c.target.model.as_ref(),
+                _ => home.model.as_ref(),
             };
             if let Err(e) = p.finish(current) {
                 notice = format!(" {}", plain(&e.to_string()));
@@ -450,6 +453,9 @@ fn browse(
             {
                 Ok((fresh, mut opened)) => {
                     home.clear_bypass()?;
+                    if launching {
+                        home.delegation = None;
+                    }
                     if launching
                         && !sidebar
                         && let Err(e) = opened.first_prompt(&mut home.draft)
@@ -470,6 +476,9 @@ fn browse(
                     Ok(workspace) => picker = Some(Picker::trust(workspace, AfterTrust::Draft)),
                     Err(e) => {
                         home.clear_bypass()?;
+                        if launching {
+                            home.delegation = None;
+                        }
                         notice = format!(" {}", plain(&e.to_string()));
                     }
                 },
@@ -652,6 +661,8 @@ fn browse(
             } else if let Some(picker) = &picker {
                 picker.render(frame, tabs, body, detail);
                 picker.help()
+            } else if let Some(editor) = &delegation {
+                editor.render(frame, tabs, body, detail)
             } else if confirm {
                 frame.render_widget(
                     directory_title("Start Pi here?", &home.cwd, body.width),
@@ -746,7 +757,7 @@ fn browse(
                 notice.clear();
                 if let Some(p) = &mut picker {
                     p.paste(&text);
-                } else if !sidebar && loading.is_none() {
+                } else if delegation.is_none() && !sidebar && loading.is_none() {
                     if let Some(c) = &mut chat {
                         c.paste(&text);
                     } else if home.editing {
@@ -799,6 +810,7 @@ fn browse(
                 continue;
             }
             if picker.is_some()
+                || delegation.is_some()
                 || confirm
                 || (loading.is_some() && !launching)
                 || (sidebar && !launching && (local || editing || !browser.query().is_empty()))
@@ -884,13 +896,17 @@ fn browse(
                                 ))
                             }
                             AfterTrust::Effort => {
-                                if let Some(model) = home.model.clone() {
+                                let model = match &delegation {
+                                    Some(editor) => editor.child_model().map(|(_, m)| m),
+                                    None => home.model.as_ref(),
+                                };
+                                if let Some(model) = model {
                                     picker = Some(Picker::efforts(
-                                        home.agent,
+                                        crate::Agent::Claude,
                                         None,
                                         home.cwd.clone(),
                                         approval,
-                                        model,
+                                        model.clone(),
                                     ));
                                 }
                             }
@@ -948,7 +964,14 @@ fn browse(
                             notice = format!(" {}", plain(&e.to_string()));
                         }
                     }
+                    Choice::Delegation if local && chat.is_none() => {
+                        delegation = Some(delegation::Editor::new(&home));
+                    }
+                    Choice::Delegation => {
+                        notice = " Use /new to configure delegation before starting a chat.".into();
+                    }
                     Choice::New => {
+                        home.delegation = None;
                         home.clear_bypass()?;
                         if let Some(mut c) = chat.take() {
                             c.save()?;
@@ -1041,24 +1064,32 @@ fn browse(
                         let (agent, model) = match choice {
                             Choice::Use(agent, mut model, _) => {
                                 let cwd = chat.as_ref().map_or(&home.cwd, |c| &c.target.cwd);
-                                home::restore_effort(cwd, agent, &mut model)?;
+                                if delegation.is_none() {
+                                    home::restore_effort(cwd, agent, &mut model)?;
+                                }
                                 (agent, model)
                             }
                             Choice::Level(expected, model) => {
-                                let (agent, current) = match &chat {
-                                    Some(c) => (c.target.agent, &c.target.model),
-                                    None => (home.agent, &home.model),
+                                let current = match (&delegation, &chat) {
+                                    (Some(editor), _) => editor.child_model(),
+                                    (_, Some(c)) => {
+                                        c.target.model.as_ref().map(|m| (c.target.agent, m))
+                                    }
+                                    _ => home.model.as_ref().map(|m| (home.agent, m)),
                                 };
-                                if current.as_ref() != Some(&expected) {
+                                let Some((agent, _)) = current.filter(|(_, m)| *m == &expected)
+                                else {
                                     notice = " Model or effort changed. Select again.".into();
                                     continue;
-                                }
+                                };
                                 (agent, model)
                             }
                             _ => unreachable!(),
                         };
 
-                        if let Some(c) = &mut chat {
+                        if let Some(editor) = &mut delegation {
+                            editor.set_model(agent, model);
+                        } else if let Some(c) = &mut chat {
                             updating = None;
                             if let Err(e) = c.switch(model) {
                                 notice = format!(" {e}");
@@ -1075,12 +1106,41 @@ fn browse(
                             home.draft.select_skill(name, path);
                         }
                     }
+                    Choice::ToggleFile(path) => {
+                        if let Some(editor) = &mut delegation {
+                            editor.toggle_file(path);
+                        }
+                    }
                     Choice::Literal(text) => {
                         if let Some(c) = &mut chat {
                             c.paste(&text);
                         } else {
                             home.draft.insert(&text);
                         }
+                    }
+                }
+            }
+            KeyCode::Esc if delegation.is_some() => delegation = None,
+            code if delegation.is_some() => {
+                let editor = delegation.as_mut().unwrap();
+                if code == KeyCode::Enter {
+                    match editor.save() {
+                        Ok(scope) => {
+                            notice = if scope.is_some() {
+                                " Delegation enabled for this chat."
+                            } else {
+                                " Delegation off."
+                            }
+                            .into();
+                            home.delegation = scope;
+                            delegation = None;
+                        }
+                        Err(e) => notice = format!(" {e}"),
+                    }
+                } else {
+                    match editor.key(code, approvals.get(&home.cwd).cloned()) {
+                        Ok(menu) => picker = menu,
+                        Err(e) => notice = format!(" {e}"),
                     }
                 }
             }
@@ -1166,6 +1226,7 @@ fn browse(
                         let directory = home.cwd.clone();
                         let agent = home.agent;
                         let permission = home.permission;
+                        let delegation = home.delegation.clone();
                         let approval = approvals.get(&home.cwd).cloned();
                         loading = Some(thread::spawn(move || {
                             open(
@@ -1176,6 +1237,7 @@ fn browse(
                                     Some(&model),
                                     approval.as_ref(),
                                     permission,
+                                    delegation.as_ref(),
                                 )?,
                                 Some(model),
                             )

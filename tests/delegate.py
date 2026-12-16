@@ -66,7 +66,8 @@ export default function (pi) {
         const tools = payload.tools.map(tool => tool.function.name)
         const channel = createConnection(process.env.TEST_SOCKET)
         const child = process.env.MAESTRO_TASK_WORKER
-        channel.write(JSON.stringify({ tools, extension: server?.extensionPath, child }) + "\\n")
+        const inherited = !!(process.env.MAESTRO_AGENT_TOOLS || process.env.MAESTRO_DELEGATION)
+        channel.write(JSON.stringify({ tools, extension: server?.extensionPath, child, inherited }) + "\\n")
         if (child || !server) return channel.end()
         const helper = spawn(server.config.command, server.config.args)
         channel.pipe(helper.stdin)
@@ -91,6 +92,7 @@ try:
     stream.settimeout(15)
     reader = stream.makefile("rb")
     catalog = json.loads(reader.readline())
+    assert not catalog["inherited"], "Native agent inherited worker delegation settings"
     names = {"context", "delegate", "collect", "acknowledge"}
     prefix = "mcp__maestro_" + worker.removeprefix("worker:")[:8] + "__"
     assert set(catalog["tools"]) == {"read"} | {prefix + name for name in names}, catalog
@@ -118,6 +120,7 @@ try:
         with connection, connection.makefile("rb") as child_reader:
             connection.settimeout(10)
             child_catalog = json.loads(child_reader.readline())
+            assert not child_catalog["inherited"]
             assert child_catalog["tools"] == ["read"] and "extension" not in child_catalog
             observed.add(child_catalog["child"])
     assert observed == set(children.values())

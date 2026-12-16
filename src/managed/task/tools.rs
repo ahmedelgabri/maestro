@@ -14,23 +14,27 @@ use crate::{
 
 // The worker, not a model or its helper, supplies the project and the maximum
 // set of files and models available to a task.
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(in crate::managed) struct Scope {
-    project: String,
-    models: BTreeMap<String, Model>,
-    files: Vec<String>,
+pub(crate) struct Scope {
+    pub project: String,
+    pub models: BTreeMap<String, Model>,
+    pub files: Vec<String>,
     #[serde(default)]
-    edit: bool,
+    pub edit: bool,
     #[serde(default)]
-    ask_first: bool,
+    pub ask_first: bool,
 }
 
 impl Scope {
     pub fn load() -> Option<Self> {
+        Self::for_project(env::current_dir().ok()?.to_str()?)
+    }
+
+    pub fn for_project(cwd: &str) -> Option<Self> {
         let scope: Self = serde_json::from_str(&env::var("MAESTRO_DELEGATION").ok()?).ok()?;
         (super::super::parent::enabled()
-            && env::current_dir().ok()?.to_str()? == scope.project
+            && cwd == scope.project
             && !scope.models.is_empty()
             && scope
                 .models

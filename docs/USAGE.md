@@ -35,6 +35,7 @@ Press **Ctrl+P** with a draft open, or type **/** in an empty composer. Commands
 | `/model` | Choose a model for the draft or switch models in an idle chat. Each provider and model appears once, regardless of effort. |
 | `/effort` | Choose the reasoning effort for the selected model. The change applies to the next prompt, not a running turn. |
 | `/permissions` | Choose native permissions in a draft or idle chat with Claude Code, Codex or Antigravity. |
+| `/delegation` | [Configure child agents and files](#experimental-delegation) for a new local chat. |
 | `/agents` | Show all live local workers across projects for the current agent profiles, clearing filters. |
 | `/chats` | Browse live conversations with the current filters. On wide terminals the list can appear beside the open chat. **Esc** or **→** returns without switching. |
 | `/new` | Leave the conversation running and return to the project's new-chat draft. Unsent drafts are preserved. |
@@ -174,15 +175,26 @@ Stars and tags stay in Maestro. They follow the host, agent and conversation UUI
 
 ## Experimental delegation
 
-Normal chats have no delegation tools. For the opt-in development path, see the [scope and verification requirements](CONTRACT.md#experimental-delegation-tools). It can share files with other providers and incur charges. Use only disposable, trusted projects. Manual `/spawn` is not available.
+Delegation is off by default. **It can share project data with other providers and incur charges. There is no spending limit.** Use trusted projects and agents. Private copies prevent ordinary edit conflicts but do not confine processes or hooks. A parent can also include project information in the task text.
 
-Pi loads Maestro’s bundled extension only in new parent workers with the development tools enabled. It requires Pi’s MCP support, not Bash. There is nothing to install. Maestro does not write to either Pi profile or project settings. Closing the TUI leaves the extension available to the worker. The worker removes its temporary files on exit.
+1. Choose the project and parent agent first. In a new draft, type `/delegation` or press **Ctrl+P** and search for **delegation**. In a running chat, use `/new` first. The agent registers its tools at launch.
+2. Use **↑/↓** to select a row. Press **Space** to change **Enabled** to **Yes**. **Launch** defaults to **Automatic**. Choose **Ask first** to review each proposed task before Maestro copies files or starts a child.
+3. Leave **Access** at **Review only** or choose **Review and edit** to allow proposed patches. Native restrictions still apply.
+4. Press **Space** on each allowed agent to search its models, then **Enter** to select one. Press **e** on a selected agent to choose a supported effort. Otherwise the child uses its native default. Unselected agents stay off.
+5. On **Files**, press **Space**, search for a project file and press **Enter**. Repeat for more files. Selecting a checked file removes it. **Delete** or **Backspace** on a file or agent row removes that selection. File search requires `rg`. Only regular text files can be copied.
+6. Press **Enter** on the settings screen to save, or **Esc** to discard changes. Saving does not submit your draft. Check for **Delegation on** before sending your request.
+
+The selection is for one local chat, not a saved default. Changing the parent agent or project clears the draft selection. Once started, the worker keeps its settings when you quit and reconnect. Child models do not replace the parent model. Manual `/spawn` is not available. See the [integration contract](CONTRACT.md#experimental-delegation-tools) for the developer configuration.
+
+Pi loads Maestro’s bundled extension in new parent workers with delegation or the development probe enabled. It requires Pi’s MCP support, not Bash. There is nothing to install. Maestro does not write to either Pi profile or project settings. Closing the TUI leaves the extension available to the worker. The worker removes its temporary files on exit.
 
 A native approval for a Maestro tool is separate from launch consent. Use **Ctrl+G** in the parent to review the proposed action. The only choices for these tools are **Decline** and **Allow once**. If the child is still working when the parent checks for a result, the agent may request another approval to check again. This does not start a second child.
 
 When a child starts, **Workers** appears above the composer. Press **Esc**, then **w** to collapse or expand it. Press **i** to resume typing. Narrow terminals show a summary. For a child waiting on native approval, open that worker in `/agents` and press **Ctrl+G**. For a launch or Claude workspace trust request, use **Ctrl+G** in the parent chat. Both default to **Decline**.
 
 The finished count includes unsuccessful turns. After the parent acknowledges a result, **Complete** means the child reported doing the full task and supplied a summary. **Incomplete** means it reported a limitation or did not confirm completion. The parent gets the explanation, not a patch. Maestro cannot verify that a child's report is accurate.
+
+For an editing child, **Complete** refers to work in its private copy. It does not mean the project files changed. Maestro flags conflicts in the proposed changes. The parent reviews the proposals and uses its own tools to apply edits. Check the parent’s reply and the project diff to see what changed.
 
 **Result pending** means the parent has not collected the result. **Delivery unknown** means the result has been claimed but not acknowledged. Maestro does not resend it. Quitting the interface leaves the workers running. Do not end the parent while children are active. Stopping the parent worker can leave children running independently and prevent cleanup or delivery.
 
@@ -199,7 +211,7 @@ The index does not store message bodies. Drafts are plain text in the state data
 
 ## Current limits
 
-Local discovery covers Maestro's direct Pi, Codex, Claude Code and Antigravity workers, not external terminal processes or workers started by the earlier Rex-based build. Workers started before the multi-agent handshake are not discoverable by this build. They keep running. Saved conversations remain readable by UUID where native transcripts are available. Delegation is restricted to the development path.
+Local discovery covers Maestro's direct Pi, Codex, Claude Code and Antigravity workers, not external terminal processes or workers started by the earlier Rex-based build. Workers started before the multi-agent handshake are not discoverable by this build. They keep running. Saved conversations remain readable by UUID where native transcripts are available. You can only configure delegation before starting a local chat.
 
 Explicit remote discovery uses foreground process and Rex metadata for Pi, Claude Code, Codex, and Antigravity. It may miss wrapped processes that do not report their identity.
 

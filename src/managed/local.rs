@@ -17,7 +17,7 @@ use nix::{
     unistd::Uid,
 };
 
-use super::{Action, Model, Permission, Status, TIMEOUT, receive, send};
+use super::{Action, Delegation, Model, Permission, Status, TIMEOUT, receive, send};
 use crate::{Agent, Session, Snapshot, is_conversation_id, project, storage};
 
 pub(super) fn socket(agent: Agent, id: &str) -> Result<PathBuf> {
@@ -227,7 +227,14 @@ pub fn discover() -> io::Result<Snapshot> {
 
 pub fn launch(host: Option<&str>, cwd: &str) -> Result<Session> {
     ensure!(host.is_none(), "Pi launch is local only");
-    start(Agent::Pi, cwd, None, None, Permission::Native)
+    start(
+        Agent::Pi,
+        cwd,
+        None,
+        None,
+        Permission::Native,
+        Delegation::for_project(cwd).as_ref(),
+    )
 }
 
 pub fn start(
@@ -236,6 +243,7 @@ pub fn start(
     model: Option<&Model>,
     approval: Option<&super::ClaudeWorkspace>,
     permission: Permission,
+    delegation: Option<&Delegation>,
 ) -> Result<Session> {
     let id = uuid::Uuid::new_v4().to_string();
     let launch = Launch {
@@ -247,7 +255,7 @@ pub fn start(
         permission,
         task_review: None,
     };
-    let worker = launch.spawn(&env::current_exe()?)?;
+    let worker = launch.spawn(&env::current_exe()?, delegation)?;
     launch.ready(&worker)
 }
 
@@ -269,7 +277,7 @@ pub(super) struct Worker {
 
 impl Launch<'_> {
     // Once spawn succeeds, keep the process handle even if setup or the handshake fails.
-    pub fn spawn(&self, binary: &Path) -> Result<Worker> {
+    pub fn spawn(&self, binary: &Path, delegation: Option<&Delegation>) -> Result<Worker> {
         let Self {
             agent,
             cwd,
@@ -304,15 +312,20 @@ impl Launch<'_> {
         };
         command
             .env_remove("MAESTRO_TASK_WORKER")
-            .env_remove("MAESTRO_TASK_REVIEW");
+            .env_remove("MAESTRO_TASK_REVIEW")
+            .env_remove("MAESTRO_DELEGATION");
         if let Some(review) = self.task_review {
             command
                 .env_remove("MAESTRO_AGENT_TOOLS")
-                .env_remove("MAESTRO_DELEGATION")
                 .env("MAESTRO_TASK_WORKER", id);
             if review {
                 command.env("MAESTRO_TASK_REVIEW", id);
             }
+        } else if let Some(scope) = delegation {
+            ensure!(scope.project == cwd, "Delegation project changed");
+            command
+                .env("MAESTRO_AGENT_TOOLS", "1")
+                .env("MAESTRO_DELEGATION", serde_json::to_string(scope)?);
         }
         let mut worker = command
             .current_dir(cwd)

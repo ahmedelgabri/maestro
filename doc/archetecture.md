@@ -76,12 +76,15 @@ This shows the usual path, not a required event order. A permission request can 
 
 ## Delegating from the conversation
 
-Delegation is local, experimental and off by default. With `MAESTRO_AGENT_TOOLS=1`, a new parent can query its context. A matching [delegation scope](../docs/CONTRACT.md#experimental-delegation-tools) adds three task tools. Registering or listing tools never starts a task.
+Delegation is local, experimental and off by default. The [delegation editor](../src/ui/delegation.rs) opens from `/delegation` or Ctrl+P before the first prompt. It reuses the native model and effort catalogs and the project file search. Saving changes only the in-memory draft. The [launcher](../src/managed/local.rs) checks the project and passes the selection to that parent worker using its process environment. The worker removes the delegation variables before starting the native CLI. A child worker cannot inherit the grant.
+
+The worker uses the same [scope checks](../docs/CONTRACT.md#experimental-delegation-tools) for the form and the optional developer configuration. A context-only probe cannot start tasks. Registering or listing tools never starts a task.
 
 ```mermaid
 flowchart TD
+    F["New draft · /delegation"] -->|"Scope for one chat at launch"| W["Parent worker"]
     P["Parent agent"] -->|"context · delegate · collect · acknowledge"| M["ma agent-tools · stdio MCP"]
-    M <-->|"Authenticated socket"| W["Parent worker"]
+    M <-->|"Authenticated socket"| W
     W -->|"Check active turn, scope and consent"| L["Task launcher"]
     L -->|"Copy authorized files"| D["Private directory"]
     L -->|"Bind identity and submit once"| C["Child worker"]

@@ -4,11 +4,11 @@
 
 Maestro (`ma`) is a terminal interface for Pi, Claude Code, Codex and Antigravity. Start a chat in a project, switch models mid-conversation, review edits and come back to a running agent after closing the terminal.
 
-Each agent uses its own credentials, tools, permissions and conversation history. You can run several chats at once. Delegation is off by default. The [opt-in development tools](docs/CONTRACT.md#experimental-delegation-tools) can launch real local agents and incur model charges. Pi has launched two reviewers from a plain-language request over MCP. The Workers panel distinguishes reported completion from incomplete work. Maestro does not verify the quality of a review.
+Each agent uses its own credentials, tools, permissions and conversation history. You can run several chats at once. You can also ask the agent in the chat to delegate work to other local agents.
 
 ## Run from source
 
-You need Rust 1.93 or newer, a C compiler for bundled SQLite, and at least one configured agent CLI on your `PATH`: `pi`, `claude`, `codex` or `agy`. Sign in with that CLI first. Install `rg` if you want to search for files with `@`.
+You need Rust 1.93 or newer, a C compiler for bundled SQLite, and at least one configured agent CLI on your `PATH`: `pi`, `claude`, `codex` or `agy`. Sign in with that CLI first. Install `rg` for the `@` and delegation file pickers.
 
 ```sh
 cargo run --locked
@@ -26,6 +26,14 @@ Maestro opens a draft in the current directory. Use `/project` to work somewhere
 Use `/permissions` with Claude Code, Codex or Antigravity to set the agent's permission mode. Maestro remembers ordinary choices for this project and agent profile. **Bypass permissions** requires confirmation and applies to one chat only. Pi has no native mode picker.
 
 Press **Ctrl+P** to open the command picker without clearing your draft. Type `$` in an empty composer to pick a skill, or `@` to insert a project-relative file path. Maestro inserts the path, not the file contents.
+
+## Delegate work
+
+Before the first prompt, use [`/delegation`](docs/USAGE.md#experimental-delegation) or **Ctrl+P** → **/delegation**. Use **↑/↓** to move and **Space** to change a setting. Turn on **Enabled**, choose a model for each child agent and select the files they may receive. Press **Enter** to save for this chat. No environment setup is required.
+
+For example, with Codex and Claude Code selected, ask: “Have Codex review the tests and Claude review the implementation. Compare their findings.” Follow both tasks in **Workers**.
+
+Delegation is experimental and off by default. **Automatic** can start agents within your selection, share project data and incur charges. Choose **Ask first** to review each launch. Private copies separate edits but do not restrict process access.
 
 ## Leave and return
 
