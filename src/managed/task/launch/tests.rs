@@ -213,7 +213,7 @@ wire_api="responses"
         });
         if result.is_ok() {
             ensure!(matches!(
-                managed::submit(&parent, Action::End)?,
+                managed::submit(&parent, Action::End(Vec::new()))?,
                 Reply::Accepted
             ));
         } else if local::socket(agent, start.id)?
@@ -257,6 +257,7 @@ fn reject_edit(parent: &Session, binary: &Path) -> Result<()> {
     );
     let result = collect(&db, &status, task)?;
     ensure!(result["stage"] == "startup" && result.get("child").is_none());
+    acknowledge(&db, &identity(&status)?, &task.to_string(), result)?;
     ensure!(!dir.exists() && local::discover()?.sessions.len() == 1);
     Ok(())
 }
@@ -276,7 +277,10 @@ fn run_child(parent: &Session, agent: Agent, binary: &Path) -> Result<()> {
     )?;
     let dir = attempt.workspace.path().to_owned();
     ensure!(
-        matches!(managed::submit(parent, Action::End)?, Reply::Rejected),
+        matches!(
+            managed::submit(parent, Action::End(Vec::new()))?,
+            Reply::Rejected
+        ),
         "An idle parent could end during child startup"
     );
     let child = attempt.launch(&db, parent, binary, approval(agent, &dir)?.as_ref())?;
@@ -287,7 +291,10 @@ fn run_child(parent: &Session, agent: Agent, binary: &Path) -> Result<()> {
         );
         let target = &child.target;
         ensure!(
-            matches!(managed::submit(parent, Action::End)?, Reply::Rejected),
+            matches!(
+                managed::submit(parent, Action::End(Vec::new()))?,
+                Reply::Rejected
+            ),
             "An idle parent could end while supervising a child"
         );
         ensure!(model(agent).accepts(target.model.as_ref().unwrap()));
@@ -349,6 +356,13 @@ fn run_child(parent: &Session, agent: Agent, binary: &Path) -> Result<()> {
         db.query_row("SELECT COUNT(*) FROM recent_projects", [], |r| r
             .get::<_, i64>(0))?
             == 1
+    );
+    ensure!(
+        matches!(
+            managed::submit(parent, Action::End(Vec::new()))?,
+            Reply::Rejected
+        ),
+        "An idle parent could end with an uncollected result"
     );
     let reopened = storage::state()?;
     let result = collect(&reopened, &current(parent)?, task)?;

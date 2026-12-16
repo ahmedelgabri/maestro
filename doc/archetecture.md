@@ -123,6 +123,9 @@ stateDiagram-v2
     unconfirmed --> orphaned: Live child lost launcher
     orphaned --> [*]: Child exits without delivery
     pending --> sending: Commit collection claim
+    note right of pending
+        Ending without collection leaves the result unclaimed.
+    end note
     sending --> delivered: Exact native receipt
     delivered --> [*]
 ```
@@ -151,7 +154,9 @@ The panel tracks the selected worker by ID across refreshes. The [client](../src
 | `state.sqlite3` | Drafts, preferences, reading positions, marks, recent projects, delivery flags and task journal | Reopen the same [local state](../src/storage.rs). This is not a disposable cache. Drafts and pending results may contain project data. |
 | Worker memory | Live preview, retry assignments, outstanding approval tickets and live Antigravity edit details | Reconnect to the same worker. These details are not reconstructed from terminal output. |
 
-Quitting or suspending the interface leaves workers running. Reopen `/agents` to reconnect. Confirm `/end` for an idle worker or `/kill` to interrupt and stop it. The [worker](../src/managed.rs) rejects `/end` while its journal has a reserved or running child, even if the parent agent is idle. After a forced stop or crash, a surviving child checks its OS parent against its original launcher PID. It rejects a replacement owner and records `orphaned` for an active attempt. Discovery labels the child **Parent exited**. It remains available for inspection and explicit shutdown. This does not restore supervision or deliver its result. After the native agent exits, the surviving supervisor checks ownership again. Only a bound orphaned review with the matching journal identity can remove its [private directory](../src/managed/workspace.rs). The path must be under the temporary root and match the device and inode of the worker’s own working directory. Keep orphaned edits, unbound copies and uncertain workspaces. If no child survives to report the loss, an unfinished reservation can remain. Discovery never deletes files.
+Quitting or suspending the interface leaves workers running. Reopen `/agents` to reconnect. Confirm `/end` for an idle worker or `/kill` to interrupt and stop it. The [worker](../src/managed.rs) rejects `/end` while its journal has a reserved or running child, even if the parent agent is idle. The [confirmation](../src/ui/choices.rs) defaults to keeping the chat open. When pending results exist it displays their count and offers **End without collecting**. Both the [chat](../src/ui/chat.rs) and worker recheck the ordered pending attempt IDs, including unbound startup failures. Only the local Maestro client can confirm that choice. Ending does not claim, deliver or delete pending results. They can no longer be collected.
+
+After a forced stop or crash, a surviving child checks its OS parent against its original launcher PID. It rejects a replacement owner and records `orphaned` for an active attempt. Discovery labels the child **Parent exited**. It remains available for inspection and explicit shutdown. This does not restore supervision or deliver its result. After the native agent exits, the surviving supervisor checks ownership again. Only a bound orphaned review with the matching journal identity can remove its [private directory](../src/managed/workspace.rs). The path must be under the temporary root and match the device and inode of the worker’s own working directory. Keep orphaned edits, unbound copies and uncertain workspaces. If no child survives to report the loss, an unfinished reservation can remain. Discovery never deletes files.
 
 Local execution has no terminal multiplexer dependency. [Rex discovery](../src/rex.rs) can list remote sessions. It does not provide remote worker launch, delegated execution or verified remote chat control.
 

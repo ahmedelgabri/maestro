@@ -21,7 +21,7 @@ pub use skills::{invocation, skills};
 
 mod task;
 pub(crate) use task::{
-    Access,
+    Access, end_results,
     manual::{Assignment, spawn, task_options},
     tools::Scope as Delegation,
 };
@@ -72,7 +72,7 @@ pub enum Action {
         ticket: String,
         choice: usize,
     },
-    End,
+    End(Vec<String>),
     Models,
     Skills,
     SetModel(Model),
@@ -592,10 +592,15 @@ impl Rpc {
             {
                 send(stream.get_mut(), &false)?;
             }
-            Action::End if parent::enabled() && task::supervising(worker)? => {
+            Action::End(ref confirmed)
+                if parent::enabled()
+                    && (end_results(worker)?.as_ref() != Some(confirmed)
+                        || (!confirmed.is_empty()
+                            && task::manual::client(stream.get_ref()).is_err())) =>
+            {
                 send(stream.get_mut(), &false)?;
             }
-            Action::End | Action::SetModel(_) | Action::Prompt { .. } if self.live.blocked() => {
+            Action::End(_) | Action::SetModel(_) | Action::Prompt { .. } if self.live.blocked() => {
                 send(stream.get_mut(), &false)?;
             }
             Action::Prompt { .. } if child && !self.live.arm_task() => {
@@ -624,7 +629,7 @@ impl Rpc {
             send(stream.get_mut(), &false)?;
             return Ok(None);
         }
-        if matches!(action, Action::End) {
+        if matches!(action, Action::End(_)) {
             let (response, failed) = self.request(json!({"type":"get_state"}))?;
             if can_end(&response, id, failed)? {
                 return Ok(Some(stream.into_inner()));

@@ -231,7 +231,7 @@ impl Chat {
         Ok(())
     }
 
-    pub fn check_end(&self) -> Result<()> {
+    pub fn check_end(&self) -> Result<Vec<String>> {
         let draft = self.draft.as_ref().context("Read-only session")?;
         ensure!(
             self.target.state != "disconnected",
@@ -246,13 +246,22 @@ impl Chat {
             draft.text.is_empty(),
             "Send or clear the draft before ending this chat."
         );
-        Ok(())
+        let worker = self
+            .target
+            .location
+            .strip_prefix("worker:")
+            .context("Not a local worker")?;
+        managed::end_results(worker)?
+            .context("A child is still starting or running. Check /workers.")
     }
 
-    pub fn end(&mut self) -> Result<()> {
-        self.check_end()?;
+    pub fn end(&mut self, confirmed: Vec<String>) -> Result<()> {
+        ensure!(
+            self.check_end()? == confirmed,
+            "Results changed. Check /workers before ending."
+        );
         self.save()?;
-        self.dispatch(Action::End);
+        self.dispatch(Action::End(confirmed));
         Ok(())
     }
 
@@ -359,7 +368,7 @@ impl Chat {
         let kind = match &action {
             Action::Prompt { .. } => Operation::Prompt,
             Action::Abort => Operation::Abort,
-            Action::End => Operation::End,
+            Action::End(_) => Operation::End,
             Action::SetModel(model) => Operation::Switch(model.clone()),
             Action::SetPermission(mode) => Operation::SetPermission(*mode),
             Action::Models

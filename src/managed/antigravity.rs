@@ -790,7 +790,7 @@ impl Chat {
             {
                 false
             }
-            Action::End if state.prompt.is_none() => {
+            Action::End(_) if state.prompt.is_none() => {
                 drop(state);
                 self.call("session/close", json!({"sessionId":self.id}))?;
                 return Ok(Some(stream.into_inner()));

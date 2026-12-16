@@ -425,7 +425,7 @@ impl Chat {
                 send(stream.get_mut(), &self.server.catalog()?)?;
                 return Ok(None);
             }
-            Action::End if state != "working" => return Ok(Some(stream.into_inner())),
+            Action::End(_) if state != "working" => return Ok(Some(stream.into_inner())),
             Action::SetPermission(next) if super::can_prompt(state) => {
                 let mut params = json!({"threadId":self.id});
                 override_permissions(&mut params, next, false)?;

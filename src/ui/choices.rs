@@ -45,7 +45,7 @@ pub(super) enum Choice {
     Directory(String),
     New,
     End,
-    ConfirmEnd,
+    ConfirmEnd(Vec<String>),
     Kill,
     ConfirmKill(Box<Session>),
     Cancel,
@@ -319,16 +319,32 @@ impl Picker {
         picker
     }
 
-    pub fn confirm_end(agent: Agent) -> Self {
+    pub fn confirm_end(agent: Agent, results: Vec<String>) -> Self {
+        let count = results.len();
         let mut picker = Self::new(
-            if agent == Agent::Antigravity {
+            if count > 0 {
+                format!(
+                    "{count} uncollected result{} · End this {} chat? {}",
+                    if count == 1 { "" } else { "s" },
+                    agent.label(),
+                    agent.history_note()
+                )
+            } else if agent == Agent::Antigravity {
                 format!("{} End this chat?", agent.history_note())
             } else {
                 format!("End this {} chat? {}", agent.label(), agent.history_note())
             },
             vec![
                 ("Keep chatting".into(), Choice::Cancel),
-                ("End chat".into(), Choice::ConfirmEnd),
+                (
+                    if count == 0 {
+                        "End chat"
+                    } else {
+                        "End without collecting"
+                    }
+                    .into(),
+                    Choice::ConfirmEnd(results),
+                ),
             ],
         );
         picker.mode = Mode::Confirm;
@@ -642,6 +658,9 @@ impl Picker {
                     " Commands and file changes may run without approval."
                 } else if matches!(self.options.last(), Some((_, Choice::CancelTask(_)))) {
                     " Interrupts only this task. Other workers continue."
+                } else if matches!(self.options.last(), Some((_, Choice::ConfirmEnd(ids))) if !ids.is_empty())
+                {
+                    " You cannot collect these results after ending the chat."
                 } else if let Some((_, Choice::ConfirmKill(target))) = self.options.last() {
                     if target.agent == Agent::Antigravity {
                         " Live diffs will be lost. Forces exit if needed."

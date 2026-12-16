@@ -456,7 +456,7 @@ impl Chat {
                 send(stream.get_mut(), &self.models)?;
                 return Ok(None);
             }
-            Action::End if state != "working" => return Ok(Some(stream.into_inner())),
+            Action::End(_) if state != "working" => return Ok(Some(stream.into_inner())),
             Action::SetPermission(next) if super::can_prompt(state) => {
                 let mode = mode_name(next).context("Unsupported Claude Code mode")?;
                 let permissions = self

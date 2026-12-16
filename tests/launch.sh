@@ -54,7 +54,7 @@ for path in pathlib.Path(sys.argv[1]).glob("*.sock"):
             reader = sock.makefile("rb")
             status = json.loads(reader.readline())
             assert path.name == status["agent"] + "-" + status["worker"] + ".sock"
-            if status["state"] == "blocked":
+            if status["state"] == "blocked" or action == "End":
                 with socket.socket(socket.AF_UNIX) as stop:
                     stop.settimeout(5)
                     stop.connect(str(path.with_suffix(".stop")))
@@ -63,7 +63,7 @@ for path in pathlib.Path(sys.argv[1]).glob("*.sock"):
                     stop.sendall(b'"stop"\n')
                     assert json.loads(control.readline()) is True
                 break
-            if action == "End" or status["state"] == "working":
+            if status["state"] == "working":
                 sock.sendall(json.dumps(action).encode() + b"\n")
                 assert json.loads(reader.readline()) is True
             reader.close()
@@ -195,6 +195,10 @@ def spawn(agent):
     expect("Cancellation requested", down + b"\r")
     expect("Result pending", timeout=12)
     expect("Draft cleared", b"\x03")
+    expect("End without collecting", b"/end\r")
+    expect("managed", b"\r")
+    expect("Workers · this conversation", b"/workers\r")
+    expect("Enter send", b"\x1b")
 
 
 def permissions(mode, *, live=False):
@@ -654,7 +658,7 @@ try:
         skill_file.unlink()
         expect("Not accepted", b"stale skill\r")
         assert "stale skill" not in agy_ma("show", row[4])
-        expect("End this chat?", b"\x03/end\r")
+        expect("1 uncollected result", b"\x03/end\r")
         expect("show --agent agy", b"\x1b[B\r")
         assert b"Project context marker." in steps.read_bytes()
         assert b"file body marker" not in steps.read_bytes()

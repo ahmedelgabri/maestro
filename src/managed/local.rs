@@ -180,7 +180,7 @@ pub(super) fn close_agent(agent: Agent, worker: &str, conversation: &str) -> Res
         drop(stream);
         stream = verified_channel(&session)?;
     }
-    send(stream.get_mut(), &Action::End)?;
+    send(stream.get_mut(), &Action::End(Vec::new()))?;
     Ok(())
 }
 

@@ -172,19 +172,25 @@ pub(super) fn label_orphans(sessions: &mut [crate::Session]) -> Result<()> {
     Ok(())
 }
 
-// A parent can finish its own turn before its children. The supervisor still
-// owns their monitoring threads and private copies until shutdown is confirmed.
-pub(super) fn supervising(worker: &str) -> Result<bool> {
+// Read the active and pending sets in one snapshot. A child can finish
+// between opening the confirmation and the worker receiving the decision.
+pub(crate) fn end_results(worker: &str) -> Result<Option<Vec<String>>> {
     let db = crate::storage::state()?;
-    if !db.table_exists(None, "attempts")? {
-        return Ok(false);
+    let mut pending = Vec::new();
+    if db.table_exists(None, "attempts")? {
+        let mut query = db.prepare(
+            "SELECT phase, attempt FROM attempts WHERE parent_worker = ?
+             AND phase IN ('reserved', 'running', 'pending') ORDER BY attempt",
+        )?;
+        let mut rows = query.query([worker])?;
+        while let Some(row) = rows.next()? {
+            if row.get_ref(0)?.as_str()? != "pending" {
+                return Ok(None);
+            }
+            pending.push(row.get(1)?);
+        }
     }
-    Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM attempts
-         WHERE parent_worker = ? AND phase IN ('reserved', 'running'))",
-        [worker],
-        |row| row.get(0),
-    )?)
+    Ok(Some(pending))
 }
 
 impl Attempt {

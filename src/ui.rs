@@ -1057,14 +1057,16 @@ fn browse(
                     Choice::End => {
                         let Some(c) = &chat else { continue };
                         match c.check_end() {
-                            Ok(()) => picker = Some(Picker::confirm_end(c.target.agent)),
+                            Ok(results) => {
+                                picker = Some(Picker::confirm_end(c.target.agent, results))
+                            }
                             Err(e) => notice = format!(" {e}"),
                         }
                     }
-                    Choice::ConfirmEnd => {
+                    Choice::ConfirmEnd(results) => {
                         updating = None;
                         if let Some(c) = &mut chat
-                            && let Err(e) = c.end()
+                            && let Err(e) = c.end(results)
                         {
                             notice = format!(" {}", plain(&e.to_string()));
                         }
